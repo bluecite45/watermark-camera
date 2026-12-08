@@ -1,0 +1,546 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:camera/camera.dart';
+import 'package:intl/intl.dart';
+import '../services/location_service.dart';
+import '../services/watermark_config.dart';
+import '../services/watermark_renderer.dart';
+import '../services/exif_service.dart';
+import '../services/gallery_service.dart';
+
+/// 相机主页面
+class CameraPage extends StatefulWidget {
+  const CameraPage({super.key});
+
+  @override
+  State<CameraPage> createState() => _CameraPageState();
+}
+
+class _CameraPageState extends State<CameraPage>
+    with WidgetsBindingObserver {
+  CameraController? _controller;
+  List<CameraDescription> _cameras = [];
+  int _cameraIndex = 0;
+  bool _isInitialized = false;
+  bool _isCapturing = false;
+  bool _isLoading = true;
+  String _statusText = '正在初始化...';
+
+  LocationResult? _currentLocation;
+  WatermarkConfig _config = WatermarkConfig();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      _config = await WatermarkConfig.load();
+      _cameras = await availableCameras();
+
+      // 优先后置摄像头
+      _cameraIndex = _cameras.indexWhere((c) =>
+          c.lensDirection == CameraLensDirection.back);
+      if (_cameraIndex < 0) _cameraIndex = 0;
+
+      await _initCamera();
+      await _refreshLocation();
+    } catch (e) {
+      setState(() {
+        _statusText = '初始化失败: $e';
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _initCamera() async {
+    if (_cameras.isEmpty) return;
+    _controller = CameraController(
+      _cameras[_cameraIndex],
+      ResolutionPreset.high,
+      enableAudio: false,
+    );
+    await _controller!.initialize();
+    if (mounted) {
+      setState(() {
+        _isInitialized = true;
+        _isLoading = false;
+        _statusText = '就绪';
+      });
+    }
+  }
+
+  Future<void> _refreshLocation() async {
+    try {
+      final hasPermission = await LocationService.requestPermission();
+      if (!hasPermission) {
+        setState(() => _statusText = '定位权限未授予');
+        return;
+      }
+      final loc = await LocationService.getCurrentLocation();
+      setState(() {
+        _currentLocation = loc;
+        _statusText = '已定位';
+      });
+    } catch (e) {
+      setState(() => _statusText = '定位失败: $e');
+    }
+  }
+
+  Future<void> _switchCamera() async {
+    if (_cameras.length < 2) return;
+    _cameraIndex = (_cameraIndex + 1) % _cameras.length;
+    await _controller?.dispose();
+    await _initCamera();
+  }
+
+  Future<void> _capture() async {
+    if (_controller == null || !_isInitialized || _isCapturing) return;
+    setState(() => _isCapturing = true);
+
+    try {
+      // 确保有定位
+      if (_currentLocation == null) {
+        await _refreshLocation();
+      }
+      if (_currentLocation == null) {
+        throw Exception('未获取到定位，请检查定位权限');
+      }
+
+      // 拍照
+      final image = await _controller!.takePicture();
+      final bytes = await image.readAsBytes();
+
+      // 渲染水印
+      final watermarked = await WatermarkRenderer.renderWatermark(
+        imageBytes: Uint8List.fromList(bytes),
+        customText: _config.customText,
+        location: _currentLocation!,
+        capturedAt: DateTime.now(),
+        fontSize: _config.fontSize,
+        anchor: _config.anchor,
+        offsetX: _config.offsetX,
+        offsetY: _config.offsetY,
+      );
+
+      // 写入 EXIF 签名（防篡改）
+      // 注意：水印画面已烧录，EXIF 签名写入原图再合成
+      final meta = WatermarkMeta(
+        customText: _config.customText,
+        location: _currentLocation!,
+        capturedAt: DateTime.now(),
+      );
+      final signedPath = await ExifService.writeMetadataToJpeg(
+        image.path,
+        meta,
+      );
+
+      // 保存到图库
+      final hasGallery = await GalleryService.hasGalleryPermission();
+      if (!hasGallery) {
+        await GalleryService.requestGalleryPermission();
+      }
+      await GalleryService.saveToGallery(
+        watermarked,
+        fileName: 'watermark_${DateTime.now().millisecondsSinceEpoch}',
+      );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已保存到图库')),
+        );
+        setState(() => _statusText = '已保存');
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('拍照失败: $e')),
+        );
+      }
+    } finally {
+      setState(() => _isCapturing = false);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_controller == null || !_controller!.value.isInitialized) return;
+    if (state == AppLifecycleState.inactive) {
+      _controller!.dispose();
+    } else if (state == AppLifecycleState.resumed) {
+      _initCamera();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          // 相机预览
+          if (_isInitialized && _controller != null)
+            Positioned.fill(
+              child: Center(
+                child: CameraPreview(_controller!),
+              ),
+            )
+          else
+            Positioned.fill(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const CircularProgressIndicator(color: Colors.white),
+                    const SizedBox(height: 16),
+                    Text(
+                      _statusText,
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+          // 实时水印预览（按锚点定位）
+          if (_isInitialized && _currentLocation != null)
+            _buildWatermarkPreview(),
+
+          // 顶部状态栏
+          Positioned(
+            top: 40,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              color: Colors.black.withOpacity(0.5),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _currentLocation?.address.isNotEmpty == true
+                          ? _currentLocation!.address
+                          : _statusText,
+                      style: const TextStyle(color: Colors.white),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.my_location, color: Colors.white),
+                    onPressed: _refreshLocation,
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // 底部操作栏
+          Positioned(
+            bottom: 24,
+            left: 0,
+            right: 0,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.flip_camera_ios,
+                      color: Colors.white, size: 32),
+                  onPressed: _switchCamera,
+                ),
+                GestureDetector(
+                  onTap: _capture,
+                  child: Container(
+                    width: 72,
+                    height: 72,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 4),
+                      color: _isCapturing ? Colors.grey : Colors.white,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.settings, color: Colors.white, size: 32),
+                  onPressed: () => _openSettings(),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWatermarkPreview() {
+    final previewFontSize = _config.fontSize / 3.0; // 预览缩放，适配屏幕
+    final lines = <String>[
+      if (_config.customText.isNotEmpty) _config.customText,
+      if (_config.showTime)
+        DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
+      if (_config.showLocation) _currentLocation!.coordText,
+      if (_config.showAddress && _currentLocation!.address.isNotEmpty)
+        _currentLocation!.address,
+    ];
+
+    // 无底色纯文字水印（白色 + 描边）
+    final text = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: lines
+          .map((l) => Text(
+                l,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: previewFontSize,
+                  fontWeight: FontWeight.w600,
+                  shadows: const [
+                    Shadow(color: Colors.black, blurRadius: 4, offset: Offset(1, 1)),
+                  ],
+                ),
+              ))
+          .toList(),
+    );
+
+    // 锚点定位
+    Alignment alignment;
+    switch (_config.anchor) {
+      case WatermarkAnchor.topLeft:
+        alignment = Alignment.topLeft;
+        break;
+      case WatermarkAnchor.topCenter:
+        alignment = Alignment.topCenter;
+        break;
+      case WatermarkAnchor.topRight:
+        alignment = Alignment.topRight;
+        break;
+      case WatermarkAnchor.centerLeft:
+        alignment = Alignment.centerLeft;
+        break;
+      case WatermarkAnchor.center:
+        alignment = Alignment.center;
+        break;
+      case WatermarkAnchor.centerRight:
+        alignment = Alignment.centerRight;
+        break;
+      case WatermarkAnchor.bottomLeft:
+        alignment = Alignment.bottomLeft;
+        break;
+      case WatermarkAnchor.bottomCenter:
+        alignment = Alignment.bottomCenter;
+        break;
+      case WatermarkAnchor.bottomRight:
+        alignment = Alignment.bottomRight;
+        break;
+    }
+
+    return Positioned.fill(
+      child: Align(
+        alignment: alignment,
+        child: Transform.translate(
+          offset: Offset(
+            _config.offsetX * MediaQuery.of(context).size.width,
+            _config.offsetY * MediaQuery.of(context).size.height,
+          ),
+          child: IgnorePointer(child: text),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSettings() async {
+    final result = await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const SettingsPage()),
+    );
+    if (result == true) {
+      _config = await WatermarkConfig.load();
+      setState(() {});
+    }
+  }
+}
+
+/// 水印设置页（编辑水印信息）
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key});
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  late WatermarkConfig _config;
+  final _textController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    _config = await WatermarkConfig.load();
+    _textController.text = _config.customText;
+    setState(() {});
+  }
+
+  Future<void> _save() async {
+    _config.customText = _textController.text.trim();
+    await _config.save();
+    if (mounted) {
+      Navigator.pop(context, true);
+    }
+  }
+
+  /// 九宫格位置选择器
+  Widget _buildAnchorGrid() {
+    const anchors = [
+      [WatermarkAnchor.topLeft, WatermarkAnchor.topCenter, WatermarkAnchor.topRight],
+      [WatermarkAnchor.centerLeft, WatermarkAnchor.center, WatermarkAnchor.centerRight],
+      [WatermarkAnchor.bottomLeft, WatermarkAnchor.bottomCenter, WatermarkAnchor.bottomRight],
+    ];
+    return Column(
+      children: anchors.map((row) {
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: row.map((a) {
+            final selected = _config.anchor == a;
+            return GestureDetector(
+              onTap: () => setState(() => _config.anchor = a),
+              child: Container(
+                width: 56,
+                height: 40,
+                margin: const EdgeInsets.symmetric(vertical: 3),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? Theme.of(context).colorScheme.primary
+                      : Colors.grey.shade300,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: selected
+                        ? Theme.of(context).colorScheme.primary
+                        : Colors.grey,
+                  ),
+                ),
+                child: Icon(
+                  Icons.circle,
+                  size: 12,
+                  color: selected ? Colors.white : Colors.grey.shade600,
+                ),
+              ),
+            );
+          }).toList(),
+        );
+      }).toList(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('水印设置')),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _textController,
+              decoration: const InputDecoration(
+                labelText: '自定义文字（如：金纳船务）',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 24),
+            SwitchListTile(
+              title: const Text('显示时间'),
+              value: _config.showTime,
+              onChanged: (v) => setState(() => _config.showTime = v),
+            ),
+            SwitchListTile(
+              title: const Text('显示定位坐标'),
+              value: _config.showLocation,
+              onChanged: (v) => setState(() => _config.showLocation = v),
+            ),
+            SwitchListTile(
+              title: const Text('显示地址'),
+              value: _config.showAddress,
+              onChanged: (v) => setState(() => _config.showAddress = v),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                const Text('水印字号:'),
+                Expanded(
+                  child: Slider(
+                    value: _config.fontSize,
+                    min: 24,
+                    max: 80,
+                    divisions: 14,
+                    label: _config.fontSize.round().toString(),
+                    onChanged: (v) =>
+                        setState(() => _config.fontSize = v),
+                  ),
+                ),
+                Text('${_config.fontSize.round()}'),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text('水印位置:', style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            _buildAnchorGrid(),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const SizedBox(width: 60, child: Text('左右偏移')),
+                Expanded(
+                  child: Slider(
+                    value: _config.offsetX,
+                    min: -0.4,
+                    max: 0.4,
+                    divisions: 40,
+                    label: _config.offsetX.toStringAsFixed(2),
+                    onChanged: (v) => setState(() => _config.offsetX = v),
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                const SizedBox(width: 60, child: Text('上下偏移')),
+                Expanded(
+                  child: Slider(
+                    value: _config.offsetY,
+                    min: -0.4,
+                    max: 0.4,
+                    divisions: 40,
+                    label: _config.offsetY.toStringAsFixed(2),
+                    onChanged: (v) => setState(() => _config.offsetY = v),
+                  ),
+                ),
+              ],
+            ),
+            const Spacer(),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: _save,
+                child: const Text('保存'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,50 @@
+name: watermark_camera
+description: 水印相机 - 自动定位、定位信息防篡改、自动存图库、可编辑水印信息
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # 相机
+  camera: ^0.10.5
+
+  # 定位 + 逆地理编码
+  geolocator: ^10.1.0
+  geocoding: ^2.1.1
+
+  # 图片 EXIF 读写（防篡改签名写入）
+  exif: ^3.3.0
+  image: ^4.1.7
+
+  # 保存到系统图库
+  gal: ^2.3.0
+
+  # 权限
+  permission_handler: ^11.3.0
+
+  # 本地存储（水印配置）
+  shared_preferences: ^2.2.3
+
+  # 路径
+  path_provider: ^2.1.2
+
+  # 加密签名
+  crypto: ^3.0.3
+
+  # 时间格式化
+  intl: ^0.19.0
+
+  cupertino_icons: ^1.0.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.1
+
+flutter:
+  uses-material-design: true
