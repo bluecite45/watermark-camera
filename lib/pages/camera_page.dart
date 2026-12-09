@@ -94,7 +94,9 @@ class _CameraPageState extends State<CameraPage>
   Future<void> _switchCamera() async {
     if (_cameras.length < 2) return;
     _cameraIndex = (_cameraIndex + 1) % _cameras.length;
+    setState(() => _isInitialized = false);
     await _controller?.dispose();
+    _controller = null;
     await _initCamera();
   }
 
@@ -103,6 +105,16 @@ class _CameraPageState extends State<CameraPage>
     setState(() => _isCapturing = true);
 
     try {
+      // 相机就绪保护：切换/后台恢复后立即拍照可能取到空白帧
+      if (!_controller!.value.isInitialized) {
+        await _initCamera();
+      }
+      if (!_controller!.value.isInitialized) {
+        throw Exception('相机尚未就绪，请稍候重试');
+      }
+      // 等待预览稳定一帧，避免白板
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
       // 确保有定位
       if (_currentLocation == null) {
         await _refreshLocation();
@@ -115,7 +127,7 @@ class _CameraPageState extends State<CameraPage>
       final image = await _controller!.takePicture();
       final bytes = await image.readAsBytes();
 
-      // 渲染水印
+      // 渲染水印（输出真正的 JPEG）
       final watermarked = await WatermarkRenderer.renderWatermark(
         imageBytes: Uint8List.fromList(bytes),
         customText: _config.customText,
@@ -127,15 +139,15 @@ class _CameraPageState extends State<CameraPage>
         offsetY: _config.offsetY,
       );
 
-      // 写入 EXIF 签名（防篡改）
-      // 注意：水印画面已烧录，EXIF 签名写入原图再合成
+      // 将防篡改签名直接写入带水印的 JPEG（此前写签名的结果是死代码，
+      // 导致保存到图库的照片从未真正携带签名）
       final meta = WatermarkMeta(
         customText: _config.customText,
         location: _currentLocation!,
         capturedAt: DateTime.now(),
       );
-      final signedPath = await ExifService.writeMetadataToJpeg(
-        image.path,
+      final signedBytes = ExifService.writeMetadataToJpegBytes(
+        watermarked,
         meta,
       );
 
@@ -145,7 +157,7 @@ class _CameraPageState extends State<CameraPage>
         await GalleryService.requestGalleryPermission();
       }
       await GalleryService.saveToGallery(
-        watermarked,
+        signedBytes,
         fileName: 'watermark_${DateTime.now().millisecondsSinceEpoch}',
       );
 
@@ -162,15 +174,19 @@ class _CameraPageState extends State<CameraPage>
         );
       }
     } finally {
-      setState(() => _isCapturing = false);
+      if (mounted) setState(() => _isCapturing = false);
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_controller == null || !_controller!.value.isInitialized) return;
+    if (_controller == null) return;
     if (state == AppLifecycleState.inactive) {
+      // 释放后立即置空并重置标志，否则 resumed 时会被误判为「已初始化」
+      // 而跳过重建，导致预览/拍照取到空白帧。
       _controller!.dispose();
+      _controller = null;
+      if (mounted) setState(() => _isInitialized = false);
     } else if (state == AppLifecycleState.resumed) {
       _initCamera();
     }
@@ -229,9 +245,12 @@ class _CameraPageState extends State<CameraPage>
                 children: [
                   Expanded(
                     child: Text(
-                      _currentLocation?.address.isNotEmpty == true
-                          ? _currentLocation!.address
-                          : _statusText,
+                      _currentLocation != null &&
+                              _currentLocation!.shortAddress.isNotEmpty
+                          ? _currentLocation!.shortAddress
+                          : (_currentLocation?.address.isNotEmpty == true
+                              ? _currentLocation!.address
+                              : _statusText),
                       style: const TextStyle(color: Colors.white),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -290,7 +309,9 @@ class _CameraPageState extends State<CameraPage>
         DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
       if (_config.showLocation) _currentLocation!.coordText,
       if (_config.showAddress && _currentLocation!.address.isNotEmpty)
-        _currentLocation!.address,
+        (_currentLocation!.shortAddress.isNotEmpty
+            ? _currentLocation!.shortAddress
+            : _currentLocation!.address),
     ];
 
     // 无底色纯文字水印（白色 + 描边）

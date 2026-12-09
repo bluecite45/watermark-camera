@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:exif/exif.dart';
 import 'package:image/image.dart' as img;
 import 'location_service.dart';
@@ -66,6 +67,27 @@ class ExifService {
     final outPath = srcPath.replaceAll('.jpg', '_wm.jpg');
     await File(outPath).writeAsBytes(outBytes);
     return outPath;
+  }
+
+  /// 将签名元数据直接写入「带水印的 JPEG 字节」，返回写入后的 JPEG 字节。
+  ///
+  /// 这是实际保存到图库的入口：确保用户拿到手的照片既烧录了画面水印，
+  /// 又在 EXIF 中携带了防篡改签名。
+  static Uint8List writeMetadataToJpegBytes(
+    Uint8List jpegBytes,
+    WatermarkMeta meta,
+  ) {
+    final image = img.decodeJpg(jpegBytes);
+    if (image == null) {
+      throw Exception('无法解码水印照片，签名写入失败');
+    }
+
+    final signedMeta = buildSignedMeta(meta);
+    final comment = TamperProofService.encodeToComment(signedMeta);
+    image.exif.imageIfd['UserComment'] = comment;
+    _writeGpsExif(image, meta.location);
+
+    return Uint8List.fromList(img.encodeJpg(image, quality: 92));
   }
 
   static void _writeGpsExif(img.Image image, LocationResult location) {
