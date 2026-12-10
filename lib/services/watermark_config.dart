@@ -27,8 +27,12 @@ class WatermarkConfig {
   static const String _keyAutoCheckUpdate = 'auto_check_update';
   static const String _keyUpdateSource = 'update_source';
 
-  /// GitHub Releases 最新版本 API（默认源）
+  /// 默认更新源（Gitee，国内直连）
   static const String defaultUpdateSource =
+      'https://gitee.com/api/v5/repos/bluecite/watermark-camera/releases/latest';
+
+  /// GitHub 备用源
+  static const String githubUpdateSource =
       'https://api.github.com/repos/bluecite45/watermark-camera/releases/latest';
 
   String customText; // 自定义文字

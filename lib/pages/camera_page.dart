@@ -630,7 +630,8 @@ class _SettingsPageState extends State<SettingsPage> {
             const Padding(
               padding: EdgeInsets.only(top: 6),
               child: Text(
-                '国内建议使用 Gitee：https://gitee.com/api/v5/repos/用户名/仓库名/releases/latest',
+                '默认 Gitee（国内直连），可改 GitHub：'
+                'https://api.github.com/repos/bluecite45/watermark-camera/releases/latest',
                 style: TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ),

@@ -105,16 +105,16 @@ flutter build ipa --release
 {"version":"1.4.0","apkUrl":"https://.../app.apk","changelog":"更新说明","downloadPageUrl":"https://.../releases"}
 ```
 
-默认源为 GitHub Releases API：
+默认源为 **Gitee**（国内直连，返回结构与 GitHub 兼容）：
+
+```
+https://gitee.com/api/v5/repos/bluecite/watermark-camera/releases/latest
+```
+
+备用源为 GitHub Releases API，可在设置页切换：
 
 ```
 https://api.github.com/repos/bluecite45/watermark-camera/releases/latest
-```
-
-国内网络建议改用 Gitee（返回结构兼容，无需改动应用）：
-
-```
-https://gitee.com/api/v5/repos/{用户名}/{仓库名}/releases/latest
 ```
 
 ## 权限说明
