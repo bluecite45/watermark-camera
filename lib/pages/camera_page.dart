@@ -167,16 +167,15 @@ class _CameraPageState extends State<CameraPage>
     if (_controller == null || !_isInitialized || _isCapturing) return;
     setState(() => _isCapturing = true);
 
+    const maxAttempts = 3; // 空白帧自动重拍次数
     try {
       // 相机就绪保护：切换/后台恢复后立即拍照可能取到空白帧
       if (!_controller!.value.isInitialized) {
-        await _initCamera();
+        await _initCamera(keepStatus: true);
       }
       if (!_controller!.value.isInitialized) {
         throw Exception('相机尚未就绪，请稍候重试');
       }
-      // 等待预览稳定一帧，避免白板
-      await Future<void>.delayed(const Duration(milliseconds: 120));
 
       // 确保有定位
       if (_currentLocation == null) {
@@ -186,33 +185,54 @@ class _CameraPageState extends State<CameraPage>
         throw Exception('未获取到定位，请检查定位权限');
       }
 
-      // 拍照
-      final image = await _controller!.takePicture();
-      final bytes = await image.readAsBytes();
+      Uint8List? signedBytes;
+      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+        // 每次取帧前等待预览稳定；重试时延长等待让相机自适应曝光/对焦完成
+        await Future<void>.delayed(
+          Duration(milliseconds: attempt == 1 ? 150 : 300 * attempt),
+        );
+        if (_controller == null || !_controller!.value.isInitialized) {
+          await _initCamera(keepStatus: true);
+        }
+        if (_controller == null || !_controller!.value.isInitialized) {
+          throw Exception('相机尚未就绪，请稍候重试');
+        }
 
-      // 渲染水印（输出真正的 JPEG）
-      final watermarked = await WatermarkRenderer.renderWatermark(
-        imageBytes: Uint8List.fromList(bytes),
-        customText: _config.customText,
-        location: _currentLocation!,
-        capturedAt: DateTime.now(),
-        fontSize: _config.fontSize,
-        anchor: _config.anchor,
-        offsetX: _config.offsetX,
-        offsetY: _config.offsetY,
-      );
+        try {
+          final image = await _controller!.takePicture();
+          final bytes = await image.readAsBytes();
 
-      // 将防篡改签名直接写入带水印的 JPEG（此前写签名的结果是死代码，
-      // 导致保存到图库的照片从未真正携带签名）
-      final meta = WatermarkMeta(
-        customText: _config.customText,
-        location: _currentLocation!,
-        capturedAt: DateTime.now(),
-      );
-      final signedBytes = ExifService.writeMetadataToJpegBytes(
-        watermarked,
-        meta,
-      );
+          // 水印渲染内部会检测空白帧（相机空帧或 toImage 空白纹理均会被捕获）
+          final watermarked = await WatermarkRenderer.renderWatermark(
+            imageBytes: Uint8List.fromList(bytes),
+            customText: _config.customText,
+            location: _currentLocation!,
+            capturedAt: DateTime.now(),
+            fontSize: _config.fontSize,
+            anchor: _config.anchor,
+            offsetX: _config.offsetX,
+            offsetY: _config.offsetY,
+          );
+
+          final meta = WatermarkMeta(
+            customText: _config.customText,
+            location: _currentLocation!,
+            capturedAt: DateTime.now(),
+          );
+          signedBytes = ExifService.writeMetadataToJpegBytes(watermarked, meta);
+          break; // 取帧有效，退出重试循环
+        } on BlankFrameException {
+          if (attempt == maxAttempts) {
+            throw Exception('连续 $maxAttempts 次取到空白画面，请重拍');
+          }
+          // 短暂等待后重拍，让相机预览重新稳定
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
+      }
+
+      if (signedBytes == null) {
+        throw Exception('拍照失败，请重试');
+      }
 
       // 保存到图库
       final hasGallery = await GalleryService.hasGalleryPermission();
@@ -247,6 +267,7 @@ class _CameraPageState extends State<CameraPage>
       }
     }
   }
+
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
