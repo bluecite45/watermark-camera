@@ -62,19 +62,48 @@ class _CameraPageState extends State<CameraPage>
     }
   }
 
-  Future<void> _initCamera() async {
-    if (_cameras.isEmpty) return;
-    _controller = CameraController(
+  Future<void> _initCamera({bool keepStatus = false}) async {
+    if (_cameras.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _isInitialized = false;
+          _isLoading = false;
+          _statusText = '未找到可用摄像头';
+        });
+      }
+      return;
+    }
+    // 先释放旧控制器再重建，避免重复初始化导致黑屏/资源泄漏
+    await _controller?.dispose();
+    _controller = null;
+    final controller = CameraController(
       _cameras[_cameraIndex],
       ResolutionPreset.high,
       enableAudio: false,
     );
-    await _controller!.initialize();
-    if (mounted) {
+    _controller = controller;
+    try {
+      await controller.initialize();
+      if (!mounted) return;
+      if (!controller.value.isInitialized) {
+        setState(() {
+          _isInitialized = false;
+          _isLoading = false;
+          _statusText = '相机初始化失败，请重试';
+        });
+        return;
+      }
       setState(() {
         _isInitialized = true;
         _isLoading = false;
-        _statusText = '就绪';
+        if (!keepStatus) _statusText = '就绪';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isInitialized = false;
+        _isLoading = false;
+        _statusText = '相机初始化失败: $e';
       });
     }
   }
@@ -128,11 +157,9 @@ class _CameraPageState extends State<CameraPage>
   }
 
   Future<void> _switchCamera() async {
-    if (_cameras.length < 2) return;
+    if (_cameras.length < 2 || _isCapturing) return;
     _cameraIndex = (_cameraIndex + 1) % _cameras.length;
     setState(() => _isInitialized = false);
-    await _controller?.dispose();
-    _controller = null;
     await _initCamera();
   }
 
@@ -210,21 +237,31 @@ class _CameraPageState extends State<CameraPage>
         );
       }
     } finally {
-      if (mounted) setState(() => _isCapturing = false);
+      if (mounted) {
+        setState(() => _isCapturing = false);
+        // 拍照或保存图库期间系统可能短暂切到后台导致相机被释放；
+        // 此处兜底重建预览，避免界面停留在加载圈 +「已保存」的假死状态。
+        if (_controller == null || !_controller!.value.isInitialized) {
+          _initCamera(keepStatus: true);
+        }
+      }
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_controller == null) return;
-    if (state == AppLifecycleState.inactive) {
-      // 释放后立即置空并重置标志，否则 resumed 时会被误判为「已初始化」
-      // 而跳过重建，导致预览/拍照取到空白帧。
-      _controller!.dispose();
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      // 只在真正进入后台或页面销毁时释放相机。
+      // inactive 只是短暂失焦（拍照、权限弹窗、切换应用瞬间），此前在该状态
+      // 释放控制器，导致保存成功后预览无法恢复，界面停在加载圈 +「已保存」。
+      _controller?.dispose();
       _controller = null;
       if (mounted) setState(() => _isInitialized = false);
     } else if (state == AppLifecycleState.resumed) {
-      _initCamera();
+      if (_controller == null || !_controller!.value.isInitialized) {
+        _initCamera(keepStatus: true);
+      }
     }
   }
 
