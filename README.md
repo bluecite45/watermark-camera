@@ -111,11 +111,14 @@ flutter build ipa --release
 https://gitee.com/api/v5/repos/bluecite/watermark-camera/releases/latest
 ```
 
-备用源为 GitHub Releases API，可在设置页切换：
+备用源为 GitHub Releases API：
 
 ```
 https://api.github.com/repos/bluecite45/watermark-camera/releases/latest
 ```
+
+**主备自动回退**：主源检查失败时自动尝试备用源；国内默认 Gitee，网络异常时自动切 GitHub。
+设置页可一键选择「Gitee（国内）」或「GitHub（备用）」预设，也可填入自定义源地址（此时以 Gitee 兜底）。
 
 ## 权限说明
 

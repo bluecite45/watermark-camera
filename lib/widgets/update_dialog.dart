@@ -11,6 +11,7 @@ import '../services/update_service.dart';
 /// 为 false 表示用户手动检查（无论结果都给出反馈）。
 class UpdateDialog extends StatefulWidget {
   final String source;
+  final String? fallbackSource;
   final bool auto;
   final String currentVersion;
   final UpdateInfo? initialInfo;
@@ -19,6 +20,7 @@ class UpdateDialog extends StatefulWidget {
     super.key,
     required this.source,
     required this.currentVersion,
+    this.fallbackSource,
     this.auto = false,
     this.initialInfo,
   });
@@ -53,7 +55,10 @@ class _UpdateDialogState extends State<UpdateDialog> {
       _info = null;
     });
     try {
-      final info = await UpdateService.check(source: widget.source);
+      final info = await UpdateService.check(
+        source: widget.source,
+        fallbackSource: widget.fallbackSource,
+      );
       final newer = UpdateService.isNewer(info.version, widget.currentVersion);
       if (!mounted) return;
       setState(() {

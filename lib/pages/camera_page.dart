@@ -103,7 +103,12 @@ class _CameraPageState extends State<CameraPage>
     Future<void>.delayed(const Duration(seconds: 2), () async {
       if (!mounted) return;
       try {
-        final info = await UpdateService.check(source: _config.updateSource);
+        final info = await UpdateService.check(
+          source: _config.updateSource,
+          fallbackSource: _config.updateSource == WatermarkConfig.githubUpdateSource
+              ? WatermarkConfig.defaultUpdateSource
+              : WatermarkConfig.githubUpdateSource,
+        );
         if (!mounted) return;
         if (UpdateService.isNewer(info.version, _currentVersion)) {
           await showDialog<void>(
@@ -458,12 +463,75 @@ class _SettingsPageState extends State<SettingsPage> {
     _config.customText = _textController.text.trim();
     _config.amapKey = _amapKeyController.text.trim();
     final source = _updateSourceController.text.trim();
-    _config.updateSource =
-        source.isEmpty ? WatermarkConfig.defaultUpdateSource : source;
+    // 自定义框有值则用它；留空则保留点选的预设（不再强制覆盖为 Gitee）
+    if (source.isNotEmpty) _config.updateSource = source;
     await _config.save();
     if (mounted) {
       Navigator.pop(context, true);
     }
+  }
+
+  /// 当前生效的更新源：自定义框有值时用它，否则用选中的预设
+  String get _effectiveSource {
+    final custom = _updateSourceController.text.trim();
+    return custom.isEmpty ? _config.updateSource : custom;
+  }
+
+  /// 主源之外的备用源；若主源是 Gitee 则备 GitHub，反之亦然
+  String? _fallbackFor(String source) {
+    final s = source.trim();
+    if (s == WatermarkConfig.githubUpdateSource) {
+      return WatermarkConfig.defaultUpdateSource;
+    }
+    if (s.isEmpty || s == WatermarkConfig.defaultUpdateSource) {
+      return WatermarkConfig.githubUpdateSource;
+    }
+    // 自定义源：默认以 Gitee 兜底
+    return WatermarkConfig.defaultUpdateSource;
+  }
+
+  /// 更新源预设按钮（点击即设为当前源，并清空自定义框）
+  Widget _buildSourcePreset({
+    required String label,
+    required IconData icon,
+    required String url,
+  }) {
+    final selected = _updateSourceController.text.trim().isEmpty &&
+        _config.updateSource == url;
+    return GestureDetector(
+      onTap: () => setState(() {
+        _config.updateSource = url;
+        _updateSourceController.clear();
+      }),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+        decoration: BoxDecoration(
+          color: selected ? Theme.of(context).colorScheme.primary : Colors.grey.shade200,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: selected
+                ? Theme.of(context).colorScheme.primary
+                : Colors.grey.shade400,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon,
+                size: 18,
+                color: selected ? Colors.white : Colors.grey.shade700),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                color: selected ? Colors.white : Colors.grey.shade800,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   /// 九宫格位置选择器
@@ -619,20 +687,35 @@ class _SettingsPageState extends State<SettingsPage> {
               value: _config.autoCheckUpdate,
               onChanged: (v) => setState(() => _config.autoCheckUpdate = v),
             ),
+            const Text('更新源（国内默认 Gitee，失败自动切换 GitHub）',
+                style: TextStyle(fontSize: 13)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: _buildSourcePreset(
+                    label: 'Gitee（国内）',
+                    icon: Icons.public,
+                    url: WatermarkConfig.defaultUpdateSource,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _buildSourcePreset(
+                    label: 'GitHub（备用）',
+                    icon: Icons.cloud,
+                    url: WatermarkConfig.githubUpdateSource,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
             TextField(
               controller: _updateSourceController,
               decoration: const InputDecoration(
-                labelText: '更新源地址',
-                hintText: 'GitHub Releases API 或 Gitee API',
+                labelText: '自定义更新源（可选，留空用上方预设）',
+                hintText: 'https://... 返回版本 JSON 的地址',
                 border: OutlineInputBorder(),
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(top: 6),
-              child: Text(
-                '默认 Gitee（国内直连），可改 GitHub：'
-                'https://api.github.com/repos/bluecite45/watermark-camera/releases/latest',
-                style: TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ),
             const SizedBox(height: 10),
@@ -645,8 +728,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     onPressed: () => showDialog<void>(
                       context: context,
                       builder: (_) => UpdateDialog(
-                        source: _config.updateSource,
+                        source: _effectiveSource,
                         currentVersion: _currentVersion,
+                        fallbackSource: _fallbackFor(_effectiveSource),
                       ),
                     ),
                   ),

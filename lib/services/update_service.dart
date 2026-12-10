@@ -33,7 +33,7 @@ class UpdateInfo {
 /// 自动更新服务
 ///
 /// 更新源支持两种格式：
-/// 1. GitHub Releases API（默认，见 WatermarkConfig.defaultUpdateSource）
+/// 1. Gitee / GitHub Releases API（默认 Gitee，见 WatermarkConfig）
 /// 2. 自定义 JSON：{"version":"1.4.0","apkUrl":"https://...","changelog":"...","downloadPageUrl":"..."}
 class UpdateService {
   UpdateService._();
@@ -49,10 +49,25 @@ class UpdateService {
     }
   }
 
-  /// 从更新源检查最新版本
+  /// 从更新源检查最新版本。
+  /// [fallbackSource] 为主源失败时自动尝试的备用源（如 GitHub）。
   static Future<UpdateInfo> check({
     String source = WatermarkConfig.defaultUpdateSource,
+    String? fallbackSource,
   }) async {
+    try {
+      return await _checkOnce(source);
+    } catch (e) {
+      if (fallbackSource == null ||
+          fallbackSource.trim().isEmpty ||
+          fallbackSource.trim() == source.trim()) {
+        rethrow;
+      }
+      return await _checkOnce(fallbackSource);
+    }
+  }
+
+  static Future<UpdateInfo> _checkOnce(String source) async {
     final uri = Uri.parse(source.trim());
     final response = await http
         .get(
