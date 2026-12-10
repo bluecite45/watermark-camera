@@ -81,10 +81,12 @@ class _CameraPageState extends State<CameraPage>
         setState(() => _statusText = '定位权限未授予');
         return;
       }
-      final loc = await LocationService.getCurrentLocation();
+      final loc = await LocationService.getCurrentLocation(
+        amapKey: _config.amapKey,
+      );
       setState(() {
         _currentLocation = loc;
-        _statusText = '已定位';
+        _statusText = loc.addressSource == 'amap' ? '已定位·高德' : '已定位';
       });
     } catch (e) {
       setState(() => _statusText = '定位失败: $e');
@@ -387,6 +389,8 @@ class _CameraPageState extends State<CameraPage>
     if (result == true) {
       _config = await WatermarkConfig.load();
       setState(() {});
+      // 配置变更（尤其高德 Key）后立即重新定位生效
+      await _refreshLocation();
     }
   }
 }
@@ -402,6 +406,7 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   late WatermarkConfig _config;
   final _textController = TextEditingController();
+  final _amapKeyController = TextEditingController();
 
   @override
   void initState() {
@@ -412,11 +417,13 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _load() async {
     _config = await WatermarkConfig.load();
     _textController.text = _config.customText;
+    _amapKeyController.text = _config.amapKey;
     setState(() {});
   }
 
   Future<void> _save() async {
     _config.customText = _textController.text.trim();
+    _config.amapKey = _amapKeyController.text.trim();
     await _config.save();
     if (mounted) {
       Navigator.pop(context, true);
@@ -470,7 +477,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('水印设置')),
-      body: Padding(
+      body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -482,7 +489,23 @@ class _SettingsPageState extends State<SettingsPage> {
                 border: OutlineInputBorder(),
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _amapKeyController,
+              decoration: const InputDecoration(
+                labelText: '高德 Key（选填，门牌级定位）',
+                hintText: '高德开放平台 Web服务 Key',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                '留空则用系统定位（仅到街道级）；填入高德 Web服务 Key 可精确到门牌号。',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ),
+            const SizedBox(height: 16),
             SwitchListTile(
               title: const Text('显示时间'),
               value: _config.showTime,
@@ -551,7 +574,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ],
             ),
-            const Spacer(),
+            const SizedBox(height: 16),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(

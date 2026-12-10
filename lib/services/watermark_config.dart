@@ -23,6 +23,7 @@ class WatermarkConfig {
   static const String _keyAnchor = 'watermark_anchor';
   static const String _keyOffsetX = 'watermark_offset_x';
   static const String _keyOffsetY = 'watermark_offset_y';
+  static const String _keyAmapKey = 'watermark_amap_key';
 
   String customText; // 自定义文字
   bool showTime;
@@ -39,6 +40,9 @@ class WatermarkConfig {
   /// 相对锚点的垂直偏移（相对照片高度比例，-0.5 ~ 0.5）
   double offsetY;
 
+  /// 高德开放平台 Web服务 Key（用于门牌级逆地理编码），空则回退系统定位
+  String amapKey;
+
   WatermarkConfig({
     this.customText = '金纳船务',
     this.showTime = true,
@@ -48,6 +52,7 @@ class WatermarkConfig {
     this.anchor = WatermarkAnchor.bottomLeft,
     this.offsetX = 0.0,
     this.offsetY = 0.0,
+    this.amapKey = '',
   });
 
   /// 从本地读取配置
@@ -63,6 +68,7 @@ class WatermarkConfig {
           WatermarkAnchor.bottomLeft.index],
       offsetX: prefs.getDouble(_keyOffsetX) ?? 0.0,
       offsetY: prefs.getDouble(_keyOffsetY) ?? 0.0,
+      amapKey: prefs.getString(_keyAmapKey) ?? '',
     );
   }
 
@@ -77,5 +83,6 @@ class WatermarkConfig {
     await prefs.setInt(_keyAnchor, anchor.index);
     await prefs.setDouble(_keyOffsetX, offsetX);
     await prefs.setDouble(_keyOffsetY, offsetY);
+    await prefs.setString(_keyAmapKey, amapKey.trim());
   }
 }
