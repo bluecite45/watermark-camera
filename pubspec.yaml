@@ -1,7 +1,7 @@
 name: watermark_camera
 description: 水印相机 - 自动定位、定位信息防篡改、自动存图库、可编辑水印信息
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.4.0+4
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -38,6 +38,12 @@ dependencies:
 
   # 时间格式化
   intl: ^0.19.0
+
+  # 自动更新：版本读取 / 网络下载 / 打开安装
+  package_info_plus: ^8.0.0
+  http: ^1.2.0
+  open_filex: ^4.5.0
+  url_launcher: ^6.3.0
 
   cupertino_icons: ^1.0.6
 

@@ -9,7 +9,9 @@
 | 自动定位 | GPS + 网络定位，自动反向解析地址 |
 | 定位防篡改 | 定位/时间/文字打包后 HMAC-SHA256 签名，写入 EXIF，篡改即校验失败 |
 | 自动存图库 | 拍照后自动保存到系统相册（相册名「水印相机」） |
-| 可编辑水印 | 自定义文字（默认「金纳船务」）、时间、坐标、地址、字号均可配置 |
+| 可编辑水印 | 自定义文字（默认「金纳船务」）、时间、坐标、地址、字号、位置均可配置 |
+| 门牌级定位 | 可填入高德 Web 服务 Key，逆地理编码精确到门牌号 |
+| 自动更新 | 启动后台静默检查 / 手动检查，下载最新版 APK 并调起系统安装 |
 | 双端支持 | Flutter 一套代码，编译 Android APK / iOS IPA |
 
 ## 防篡改技术方案
@@ -89,10 +91,35 @@ flutter build ipa --release
 | `crypto` | HMAC-SHA256 签名 |
 | `permission_handler` | 权限管理 |
 | `shared_preferences` | 水印配置持久化 |
+| `package_info_plus` / `http` | 版本读取与更新检查 |
+| `open_filex` / `url_launcher` | 下载后安装 APK / 打开发布页 |
+
+## 自动更新
+
+应用启动后延迟 2 秒后台静默检查新版本；也可在「设置 → 自动更新 → 检查更新」手动触发。
+发现新版本时弹窗展示更新说明，点击「立即更新」下载 APK 并调起系统安装界面（需允许「安装未知应用」）。
+
+更新源可在设置页配置，格式为返回如下 JSON 的 HTTP 地址：
+
+```json
+{"version":"1.4.0","apkUrl":"https://.../app.apk","changelog":"更新说明","downloadPageUrl":"https://.../releases"}
+```
+
+默认源为 GitHub Releases API：
+
+```
+https://api.github.com/repos/bluecite45/watermark-camera/releases/latest
+```
+
+国内网络建议改用 Gitee（返回结构兼容，无需改动应用）：
+
+```
+https://gitee.com/api/v5/repos/{用户名}/{仓库名}/releases/latest
+```
 
 ## 权限说明
 
-- **Android**：相机、精确定位、粗略定位、网络、媒体读取（`AndroidManifest.xml` 已声明）。
+- **Android**：相机、精确定位、粗略定位、网络、媒体读取、安装未知应用（`AndroidManifest.xml` 已声明）。
 - **iOS**：相机、定位（使用时）、相册写入（`Info.plist` 已声明）。
 
 ## 注意事项

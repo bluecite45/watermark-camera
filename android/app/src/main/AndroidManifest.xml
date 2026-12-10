@@ -5,8 +5,10 @@
     <!-- 定位 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- 网络（逆地理编码） -->
+    <!-- 网络（逆地理编码 + 自动更新） -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 自动更新：允许安装下载的 APK -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 存储（写图库，安卓 9 及以下） -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />

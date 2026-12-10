@@ -1,30 +1,13 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
 
-import 'package:watermark_camera/main.dart';
+import 'package:watermark_camera/services/update_service.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  test('版本比较：语义化逐段比较', () {
+    expect(UpdateService.isNewer('1.4.0', '1.3.0'), isTrue);
+    expect(UpdateService.isNewer('v1.4.0', '1.4.0+4'), isFalse);
+    expect(UpdateService.isNewer('1.10.0', '1.9.9'), isTrue);
+    expect(UpdateService.isNewer('2.0.0', '1.99.99'), isTrue);
+    expect(UpdateService.isNewer('1.4', '1.4.0'), isFalse);
   });
 }

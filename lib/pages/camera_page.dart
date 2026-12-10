@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
@@ -8,6 +7,8 @@ import '../services/watermark_config.dart';
 import '../services/watermark_renderer.dart';
 import '../services/exif_service.dart';
 import '../services/gallery_service.dart';
+import '../services/update_service.dart';
+import '../widgets/update_dialog.dart';
 
 /// 相机主页面
 class CameraPage extends StatefulWidget {
@@ -29,6 +30,7 @@ class _CameraPageState extends State<CameraPage>
 
   LocationResult? _currentLocation;
   WatermarkConfig _config = WatermarkConfig();
+  String _currentVersion = '';
 
   @override
   void initState() {
@@ -49,6 +51,9 @@ class _CameraPageState extends State<CameraPage>
 
       await _initCamera();
       await _refreshLocation();
+      _currentVersion = await UpdateService.currentVersion();
+      // 启动后台静默检查更新（网络异常不打扰用户）
+      if (_config.autoCheckUpdate) _autoCheckUpdate();
     } catch (e) {
       setState(() {
         _statusText = '初始化失败: $e';
@@ -91,6 +96,30 @@ class _CameraPageState extends State<CameraPage>
     } catch (e) {
       setState(() => _statusText = '定位失败: $e');
     }
+  }
+
+  void _autoCheckUpdate() {
+    // 延迟到首帧后，避免与定位/相机初始化争抢资源
+    Future<void>.delayed(const Duration(seconds: 2), () async {
+      if (!mounted) return;
+      try {
+        final info = await UpdateService.check(source: _config.updateSource);
+        if (!mounted) return;
+        if (UpdateService.isNewer(info.version, _currentVersion)) {
+          await showDialog<void>(
+            context: context,
+            builder: (_) => UpdateDialog(
+              source: _config.updateSource,
+              currentVersion: _currentVersion,
+              auto: true,
+              initialInfo: info,
+            ),
+          );
+        }
+      } catch (_) {
+        // 自动检查失败静默忽略
+      }
+    });
   }
 
   Future<void> _switchCamera() async {
@@ -405,8 +434,10 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   late WatermarkConfig _config;
+  String _currentVersion = '';
   final _textController = TextEditingController();
   final _amapKeyController = TextEditingController();
+  final _updateSourceController = TextEditingController();
 
   @override
   void initState() {
@@ -418,12 +449,17 @@ class _SettingsPageState extends State<SettingsPage> {
     _config = await WatermarkConfig.load();
     _textController.text = _config.customText;
     _amapKeyController.text = _config.amapKey;
+    _updateSourceController.text = _config.updateSource;
+    _currentVersion = await UpdateService.currentVersion();
     setState(() {});
   }
 
   Future<void> _save() async {
     _config.customText = _textController.text.trim();
     _config.amapKey = _amapKeyController.text.trim();
+    final source = _updateSourceController.text.trim();
+    _config.updateSource =
+        source.isEmpty ? WatermarkConfig.defaultUpdateSource : source;
     await _config.save();
     if (mounted) {
       Navigator.pop(context, true);
@@ -572,6 +608,51 @@ class _SettingsPageState extends State<SettingsPage> {
                     onChanged: (v) => setState(() => _config.offsetY = v),
                   ),
                 ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            const Divider(),
+            const Text('自动更新',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+            SwitchListTile(
+              title: const Text('启动时自动检查更新'),
+              value: _config.autoCheckUpdate,
+              onChanged: (v) => setState(() => _config.autoCheckUpdate = v),
+            ),
+            TextField(
+              controller: _updateSourceController,
+              decoration: const InputDecoration(
+                labelText: '更新源地址',
+                hintText: 'GitHub Releases API 或 Gitee API',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                '国内建议使用 Gitee：https://gitee.com/api/v5/repos/用户名/仓库名/releases/latest',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.system_update),
+                    label: const Text('检查更新'),
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => UpdateDialog(
+                        source: _config.updateSource,
+                        currentVersion: _currentVersion,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Text('当前：$_currentVersion',
+                    style: const TextStyle(fontSize: 12, color: Colors.grey)),
               ],
             ),
             const SizedBox(height: 16),
