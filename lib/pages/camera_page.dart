@@ -212,6 +212,10 @@ class _CameraPageState extends State<CameraPage>
             anchor: _config.anchor,
             offsetX: _config.offsetX,
             offsetY: _config.offsetY,
+            showTime: _config.showTime,
+            showLocation: _config.showLocation,
+            showAddress: _config.showAddress,
+            rotateForLandscape: _config.rotateForLandscape,
           );
 
           final meta = WatermarkMeta(
@@ -682,6 +686,13 @@ class _SettingsPageState extends State<SettingsPage> {
               title: const Text('显示地址'),
               value: _config.showAddress,
               onChanged: (v) => setState(() => _config.showAddress = v),
+            ),
+            SwitchListTile(
+              title: const Text('横屏水印旋转90°'),
+              subtitle: const Text('横屏拍照时旋转水印，握持观看时正向'),
+              value: _config.rotateForLandscape,
+              onChanged: (v) =>
+                  setState(() => _config.rotateForLandscape = v),
             ),
             const SizedBox(height: 16),
             Row(

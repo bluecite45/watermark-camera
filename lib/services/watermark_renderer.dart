@@ -37,6 +37,10 @@ class WatermarkRenderer {
     WatermarkAnchor anchor = WatermarkAnchor.bottomLeft,
     double offsetX = 0.0,
     double offsetY = 0.0,
+    bool showTime = true,
+    bool showLocation = true,
+    bool showAddress = true,
+    bool rotateForLandscape = false,
   }) async {
     // 解码原图（codec 解码失败会抛异常，由上层捕获提示）
     final codec = await ui.instantiateImageCodec(imageBytes);
@@ -65,16 +69,22 @@ class WatermarkRenderer {
       Paint()..filterQuality = FilterQuality.high,
     );
 
-    // 水印行内容
-    final watermarkLines = [
+    // 水印行内容：严格按设置页开关过滤（此前开关只影响预览，
+    // 保存时无条件绘制时间/坐标/地址，导致开关对照片无效）
+    final watermarkLines = <String>[
       if (customText.isNotEmpty) customText,
-      DateFormat('yyyy-MM-dd HH:mm:ss').format(capturedAt),
-      location.coordText,
-      if (location.address.isNotEmpty)
+      if (showTime) DateFormat('yyyy-MM-dd HH:mm:ss').format(capturedAt),
+      if (showLocation) location.coordText,
+      if (showAddress && location.address.isNotEmpty)
         (location.shortAddress.isNotEmpty
             ? location.shortAddress
             : location.address),
     ];
+
+    // 横屏适配：横屏照片（宽 > 高）上将水印整体旋转 90°，
+    // 使横屏握持观看照片时水印文字正向可读。
+    final isLandscape = outWidth > outHeight;
+    final double rotation = (rotateForLandscape && isLandscape) ? -1.5707963267948966 : 0.0;
 
     _drawWatermark(
       canvas,
@@ -85,6 +95,7 @@ class WatermarkRenderer {
       anchor,
       offsetX,
       offsetY,
+      rotation,
     );
 
     // 字号按缩放比例调整，保证水印在缩小后的图上比例一致
@@ -239,8 +250,11 @@ class WatermarkRenderer {
     double fontSize,
     WatermarkAnchor anchor,
     double offsetX,
-    double offsetY,
-  ) {
+    double offsetY, [
+    double rotation = 0.0,
+  ]) {
+    if (lines.isEmpty) return;
+
     final lineHeight = fontSize * 1.4;
     final padding = fontSize * 0.5;
     final boxHeight = lineHeight * lines.length + padding;
@@ -264,44 +278,74 @@ class WatermarkRenderer {
     }
     final boxWidth = maxLineWidth + padding;
 
-    // 计算锚点位置
+    final textPaint = TextPainter(
+      textAlign: TextAlign.left,
+      textDirection: ui.TextDirection.ltr,
+    );
+
+    void paintLines(double x, double y) {
+      var cursorY = y + padding * 0.5;
+      for (final line in lines) {
+        textPaint.text = TextSpan(
+          text: line,
+          style: TextStyle(
+            color: const Color(0xFFFFFFFF),
+            fontSize: fontSize,
+            fontWeight: FontWeight.w600,
+            shadows: const [
+              Shadow(
+                color: Color(0xFF000000),
+                blurRadius: 6,
+                offset: Offset(1, 1),
+              ),
+            ],
+          ),
+        );
+        textPaint.layout();
+        textPaint.paint(canvas, Offset(x + padding * 0.5, cursorY));
+        cursorY += lineHeight;
+      }
+    }
+
+    if (rotation == 0.0) {
+      // 无旋转：按原始画面尺寸计算锚点
+      final origin = _resolveAnchor(
+        width: width,
+        height: height,
+        boxWidth: boxWidth,
+        boxHeight: boxHeight,
+        margin: margin,
+        anchor: anchor,
+        offsetX: offsetX,
+        offsetY: offsetY,
+      );
+      paintLines(origin.dx, origin.dy);
+      return;
+    }
+
+    // 旋转 90°：在旋转后的坐标系里，宽高互换。
+    // 先按「互换后的画布尺寸 + 互换后的水印尺寸」求锚点，
+    // 再平移到锚点并旋转画布，从原点绘制水印。
+    final rotatedBoxWidth = boxHeight;
+    final rotatedBoxHeight = boxWidth;
     final origin = _resolveAnchor(
-      width: width,
-      height: height,
-      boxWidth: boxWidth,
-      boxHeight: boxHeight,
+      width: height, // 旋转后画布宽 = 原高
+      height: width, // 旋转后画布高 = 原宽
+      boxWidth: rotatedBoxWidth,
+      boxHeight: rotatedBoxHeight,
       margin: margin,
       anchor: anchor,
       offsetX: offsetX,
       offsetY: offsetY,
     );
 
-    // 无底色：文字白色 + 黑色描边（保证可读性）
-    final textPaint = TextPainter(
-      textAlign: TextAlign.left,
-      textDirection: ui.TextDirection.ltr,
-    );
-
-    var y = origin.dy + padding * 0.5;
-    for (final line in lines) {
-      textPaint.text = TextSpan(
-        text: line,
-        style: TextStyle(
-          color: const Color(0xFFFFFFFF),
-          fontSize: fontSize,
-          fontWeight: FontWeight.w600,
-          shadows: const [
-            Shadow(
-              color: Color(0xFF000000),
-              blurRadius: 6,
-              offset: Offset(1, 1),
-            ),
-          ],
-        ),
-      );
-      textPaint.layout();
-      textPaint.paint(canvas, Offset(origin.dx + padding * 0.5, y));
-      y += lineHeight;
-    }
+    // 建立旋转坐标系：先把原点移到左下角，再逆时针旋转 90°。
+    // 旋转后新坐标系的 x 轴指向原图上方，y 轴指向原图右方，
+    // 其逻辑画布尺寸为 (height, width)，与上方 origin 的计算基准一致。
+    canvas.save();
+    canvas.translate(0, height);
+    canvas.rotate(-1.5707963267948966);
+    paintLines(origin.dx, origin.dy);
+    canvas.restore();
   }
 }

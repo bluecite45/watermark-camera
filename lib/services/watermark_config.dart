@@ -24,6 +24,7 @@ class WatermarkConfig {
   static const String _keyOffsetX = 'watermark_offset_x';
   static const String _keyOffsetY = 'watermark_offset_y';
   static const String _keyAmapKey = 'watermark_amap_key';
+  static const String _keyRotateForLandscape = 'watermark_rotate_landscape';
   static const String _keyAutoCheckUpdate = 'auto_check_update';
   static const String _keyUpdateSource = 'update_source';
 
@@ -53,6 +54,9 @@ class WatermarkConfig {
   /// 高德开放平台 Web服务 Key（用于门牌级逆地理编码），空则回退系统定位
   String amapKey;
 
+  /// 横屏照片上将水印旋转 90°，横屏握持观看时文字正向
+  bool rotateForLandscape;
+
   /// 启动时自动检查更新
   bool autoCheckUpdate;
 
@@ -69,6 +73,7 @@ class WatermarkConfig {
     this.offsetX = 0.0,
     this.offsetY = 0.0,
     this.amapKey = '',
+    this.rotateForLandscape = true,
     this.autoCheckUpdate = true,
     this.updateSource = defaultUpdateSource,
   });
@@ -87,6 +92,7 @@ class WatermarkConfig {
       offsetX: prefs.getDouble(_keyOffsetX) ?? 0.0,
       offsetY: prefs.getDouble(_keyOffsetY) ?? 0.0,
       amapKey: prefs.getString(_keyAmapKey) ?? '',
+      rotateForLandscape: prefs.getBool(_keyRotateForLandscape) ?? true,
       autoCheckUpdate: prefs.getBool(_keyAutoCheckUpdate) ?? true,
       updateSource: prefs.getString(_keyUpdateSource) ?? defaultUpdateSource,
     );
@@ -104,6 +110,7 @@ class WatermarkConfig {
     await prefs.setDouble(_keyOffsetX, offsetX);
     await prefs.setDouble(_keyOffsetY, offsetY);
     await prefs.setString(_keyAmapKey, amapKey.trim());
+    await prefs.setBool(_keyRotateForLandscape, rotateForLandscape);
     await prefs.setBool(_keyAutoCheckUpdate, autoCheckUpdate);
     await prefs.setString(_keyUpdateSource, updateSource.trim());
   }
