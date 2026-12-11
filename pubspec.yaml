@@ -1,7 +1,7 @@
 name: watermark_camera
 description: 水印相机 - 自动定位、定位信息防篡改、自动存图库、可编辑水印信息
 publish_to: 'none'
-version: 1.4.3+7
+version: 1.5.0+8
 
 environment:
   sdk: '>=3.0.0 <4.0.0'

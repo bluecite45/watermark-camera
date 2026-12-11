@@ -1,10 +1,10 @@
 import 'dart:ui' as ui;
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart';
-import 'location_service.dart';
 import 'watermark_config.dart';
+import 'exif_service.dart';
 
 /// 渲染结果为空白帧时抛出，由上层触发重拍重试。
 class BlankFrameException implements Exception {
@@ -24,15 +24,17 @@ class BlankFrameException implements Exception {
 /// 空白像素比例，命中则抛出 [BlankFrameException]，由调用方重拍。
 class WatermarkRenderer {
   /// 渲染输出的最大边长。超过则等比缩小，防止大图内存溢出/白板。
-  /// 从 3000 降到 2400：连拍时显著降低 GPU/内存压力，减少空白帧概率。
-  static const int _maxDimension = 2400;
+  /// 1600 配合 1080p 原图：文字仍清晰可读，同时大幅降低低端机的
+  /// 像素处理量与 JPEG 编码耗时（像素量较 2400 减少约 55%）。
+  static const int _maxDimension = 1600;
 
-  /// 在照片上绘制水印，返回带水印的 JPEG 图片字节
+  /// 在照片上绘制水印并写入 EXIF 签名，返回最终 JPEG 字节。
+  ///
+  /// 性能要点：画布像素只编码一次，且「建图 + EXIF 写入 + JPEG 编码」
+  /// 全部放入后台 isolate（[compute]），避免阻塞 UI 线程造成卡顿。
   static Future<Uint8List> renderWatermark({
     required Uint8List imageBytes,
-    required String customText,
-    required LocationResult location,
-    required DateTime capturedAt,
+    required WatermarkMeta meta,
     double fontSize = 48,
     WatermarkAnchor anchor = WatermarkAnchor.bottomLeft,
     double offsetX = 0.0,
@@ -66,19 +68,19 @@ class WatermarkRenderer {
       srcImage,
       Rect.fromLTWH(0, 0, srcWidth.toDouble(), srcHeight.toDouble()),
       Rect.fromLTWH(0, 0, outWidth.toDouble(), outHeight.toDouble()),
-      Paint()..filterQuality = FilterQuality.high,
+      Paint()..filterQuality = FilterQuality.medium,
     );
 
     // 水印行内容：严格按设置页开关过滤（此前开关只影响预览，
     // 保存时无条件绘制时间/坐标/地址，导致开关对照片无效）
     final watermarkLines = <String>[
-      if (customText.isNotEmpty) customText,
-      if (showTime) DateFormat('yyyy-MM-dd HH:mm:ss').format(capturedAt),
-      if (showLocation) location.coordText,
-      if (showAddress && location.address.isNotEmpty)
-        (location.shortAddress.isNotEmpty
-            ? location.shortAddress
-            : location.address),
+      if (meta.customText.isNotEmpty) meta.customText,
+      if (showTime) DateFormat('yyyy-MM-dd HH:mm:ss').format(meta.capturedAt),
+      if (showLocation) meta.location.coordText,
+      if (showAddress && meta.location.address.isNotEmpty)
+        (meta.location.shortAddress.isNotEmpty
+            ? meta.location.shortAddress
+            : meta.location.address),
     ];
 
     // 横屏适配：横屏照片（宽 > 高）上将水印整体旋转 90°，
@@ -131,15 +133,19 @@ class WatermarkRenderer {
       throw const BlankFrameException();
     }
 
-    final outImage = img.Image.fromBytes(
-      width: outWidth,
-      height: outHeight,
-      bytes: rgba.buffer,
-      bytesOffset: byteData.offsetInBytes,
-      order: img.ChannelOrder.rgba,
+    // 后台 isolate 完成「建图 + EXIF 写入 + JPEG 编码」，UI 线程零阻塞。
+    // 此前在主 isolate 编码，且 EXIF 服务又对整图做了一次解码+编码，
+    // 是低端机拍照后卡顿、转圈的主要原因。
+    return compute(
+      _encodeJpegWithMeta,
+      _EncodeArgs(
+        rgba: rgba,
+        bytesOffset: byteData.offsetInBytes,
+        width: outWidth,
+        height: outHeight,
+        meta: meta,
+      ),
     );
-    final jpegBytes = img.encodeJpg(outImage, quality: 92);
-    return Uint8List.fromList(jpegBytes);
   }
 
   /// 采样检测是否为空白帧：全透明、全白或全黑的像素占比过高即判定为空白。
@@ -348,4 +354,34 @@ class WatermarkRenderer {
     paintLines(origin.dx, origin.dy);
     canvas.restore();
   }
+}
+
+/// 后台编码参数（跨 isolate 传递）
+class _EncodeArgs {
+  final Uint8List rgba;
+  final int bytesOffset;
+  final int width;
+  final int height;
+  final WatermarkMeta meta;
+  const _EncodeArgs({
+    required this.rgba,
+    required this.bytesOffset,
+    required this.width,
+    required this.height,
+    required this.meta,
+  });
+}
+
+/// 在后台 isolate 中执行：RGBA → img.Image → 写入 EXIF 签名 → JPEG。
+/// 只做一次编码，避免主线程卡顿与二次全图编解码。
+Uint8List _encodeJpegWithMeta(_EncodeArgs args) {
+  final outImage = img.Image.fromBytes(
+    width: args.width,
+    height: args.height,
+    bytes: args.rgba.buffer,
+    bytesOffset: args.bytesOffset,
+    order: img.ChannelOrder.rgba,
+  );
+  ExifService.writeMetaToImage(outImage, args.meta);
+  return Uint8List.fromList(img.encodeJpg(outImage, quality: 90));
 }

@@ -90,6 +90,16 @@ class ExifService {
     return Uint8List.fromList(img.encodeJpg(image, quality: 92));
   }
 
+  /// 将签名与 GPS 直接写入已解码的 [img.Image]（不重新编码）。
+  /// 供渲染管线在后台 isolate 中调用：画布像素只需编码一次即可同时
+  /// 烧录水印与写入 EXIF，避免「先编码再解码写 EXIF」的二次全图编解码。
+  static void writeMetaToImage(img.Image image, WatermarkMeta meta) {
+    final signedMeta = buildSignedMeta(meta);
+    final comment = TamperProofService.encodeToComment(signedMeta);
+    image.exif.imageIfd['UserComment'] = comment;
+    _writeGpsExif(image, meta.location);
+  }
+
   static void _writeGpsExif(img.Image image, LocationResult location) {
     final lat = location.latitude;
     final lng = location.longitude;

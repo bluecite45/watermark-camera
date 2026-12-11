@@ -78,7 +78,9 @@ class _CameraPageState extends State<CameraPage>
     _controller = null;
     final controller = CameraController(
       _cameras[_cameraIndex],
-      ResolutionPreset.high,
+      // medium（约 720p–1080p）：低端机拍照更快、预览更流畅，
+      // 文字与场景仍清晰可读，满足「默认像素能看清」的需求。
+      ResolutionPreset.medium,
       enableAudio: false,
     );
     _controller = controller;
@@ -202,12 +204,17 @@ class _CameraPageState extends State<CameraPage>
           final image = await _controller!.takePicture();
           final bytes = await image.readAsBytes();
 
-          // 水印渲染内部会检测空白帧（相机空帧或 toImage 空白纹理均会被捕获）
-          final watermarked = await WatermarkRenderer.renderWatermark(
-            imageBytes: Uint8List.fromList(bytes),
+          final meta = WatermarkMeta(
             customText: _config.customText,
             location: _currentLocation!,
             capturedAt: DateTime.now(),
+          );
+
+          // 一次调用完成「水印烧录 + EXIF 签名 + JPEG 编码」，
+          // 编码在后台 isolate 执行，UI 不卡顿；内部检测空白帧并触发重拍。
+          signedBytes = await WatermarkRenderer.renderWatermark(
+            imageBytes: Uint8List.fromList(bytes),
+            meta: meta,
             fontSize: _config.fontSize,
             anchor: _config.anchor,
             offsetX: _config.offsetX,
@@ -217,13 +224,6 @@ class _CameraPageState extends State<CameraPage>
             showAddress: _config.showAddress,
             rotateForLandscape: _config.rotateForLandscape,
           );
-
-          final meta = WatermarkMeta(
-            customText: _config.customText,
-            location: _currentLocation!,
-            capturedAt: DateTime.now(),
-          );
-          signedBytes = ExifService.writeMetadataToJpegBytes(watermarked, meta);
           break; // 取帧有效，退出重试循环
         } on BlankFrameException {
           if (attempt == maxAttempts) {
