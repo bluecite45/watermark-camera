@@ -701,9 +701,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 Expanded(
                   child: Slider(
                     value: _config.fontSize,
-                    min: 24,
+                    min: 12,
                     max: 80,
-                    divisions: 14,
+                    divisions: 34,
                     label: _config.fontSize.round().toString(),
                     onChanged: (v) =>
                         setState(() => _config.fontSize = v),
