@@ -62,6 +62,37 @@ class _CameraPageState extends State<CameraPage>
     }
   }
 
+  /// 分辨率档位 → camera 枚举。默认 medium（标准）兼顾清晰与性能。
+  static ResolutionPreset _resolutionPreset(String r) {
+    switch (r) {
+      case 'low':
+        return ResolutionPreset.low;
+      case 'high':
+        return ResolutionPreset.high;
+      case 'veryHigh':
+        return ResolutionPreset.veryHigh;
+      case 'medium':
+      default:
+        return ResolutionPreset.medium;
+    }
+  }
+
+  /// 分辨率档位 → 水印渲染输出最大边长。
+  /// 高档位保留更多细节，低档位降低内存与编码开销。
+  static int _resolutionMaxDimension(String r) {
+    switch (r) {
+      case 'low':
+        return 960;
+      case 'high':
+        return 1920;
+      case 'veryHigh':
+        return 2400;
+      case 'medium':
+      default:
+        return 1600;
+    }
+  }
+
   Future<void> _initCamera({bool keepStatus = false}) async {
     if (_cameras.isEmpty) {
       if (mounted) {
@@ -78,9 +109,7 @@ class _CameraPageState extends State<CameraPage>
     _controller = null;
     final controller = CameraController(
       _cameras[_cameraIndex],
-      // medium（约 720p–1080p）：低端机拍照更快、预览更流畅，
-      // 文字与场景仍清晰可读，满足「默认像素能看清」的需求。
-      ResolutionPreset.medium,
+      _resolutionPreset(_config.resolution),
       enableAudio: false,
     );
     _controller = controller;
@@ -223,6 +252,7 @@ class _CameraPageState extends State<CameraPage>
             showLocation: _config.showLocation,
             showAddress: _config.showAddress,
             rotateForLandscape: _config.rotateForLandscape,
+            maxDimension: _resolutionMaxDimension(_config.resolution),
           );
           break; // 取帧有效，退出重试循环
         } on BlankFrameException {
@@ -483,8 +513,13 @@ class _CameraPageState extends State<CameraPage>
       MaterialPageRoute(builder: (_) => const SettingsPage()),
     );
     if (result == true) {
+      final oldResolution = _config.resolution;
       _config = await WatermarkConfig.load();
       setState(() {});
+      // 分辨率变更：重建相机控制器使新档位生效
+      if (_config.resolution != oldResolution) {
+        await _initCamera(keepStatus: true);
+      }
       // 配置变更（尤其高德 Key）后立即重新定位生效
       await _refreshLocation();
     }
@@ -693,6 +728,38 @@ class _SettingsPageState extends State<SettingsPage> {
               value: _config.rotateForLandscape,
               onChanged: (v) =>
                   setState(() => _config.rotateForLandscape = v),
+            ),
+            const SizedBox(height: 16),
+            const Text('拍照分辨率:',
+                style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            DropdownButtonFormField<String>(
+              initialValue: _config.resolution,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              ),
+              items: const [
+                DropdownMenuItem(
+                    value: 'low', child: Text('省电（约 240p，最省内存）')),
+                DropdownMenuItem(
+                    value: 'medium', child: Text('标准（约 480p，推荐）')),
+                DropdownMenuItem(
+                    value: 'high', child: Text('高清（约 720p）')),
+                DropdownMenuItem(
+                    value: 'veryHigh', child: Text('超清（约 1080p，占内存大）')),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _config.resolution = v);
+              },
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                '分辨率越高照片越清晰，但占用内存与处理时间也越大；低端机建议标准档。',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
             ),
             const SizedBox(height: 16),
             Row(

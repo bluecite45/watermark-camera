@@ -23,10 +23,9 @@ class BlankFrameException implements Exception {
 /// 连拍时 Flutter 的 picture.toImage() 偶发返回空白纹理，本服务在编码前检测
 /// 空白像素比例，命中则抛出 [BlankFrameException]，由调用方重拍。
 class WatermarkRenderer {
-  /// 渲染输出的最大边长。超过则等比缩小，防止大图内存溢出/白板。
-  /// 1600 配合 1080p 原图：文字仍清晰可读，同时大幅降低低端机的
-  /// 像素处理量与 JPEG 编码耗时（像素量较 2400 减少约 55%）。
-  static const int _maxDimension = 1600;
+  /// 默认渲染输出最大边长。高档位可传入更大值（如 2400），
+  /// 低档位传更小值（如 960）以降低低端机内存与编码压力。
+  static const int defaultMaxDimension = 1600;
 
   /// 在照片上绘制水印并写入 EXIF 签名，返回最终 JPEG 字节。
   ///
@@ -43,6 +42,7 @@ class WatermarkRenderer {
     bool showLocation = true,
     bool showAddress = true,
     bool rotateForLandscape = false,
+    int maxDimension = defaultMaxDimension,
   }) async {
     // 解码原图（codec 解码失败会抛异常，由上层捕获提示）
     final codec = await ui.instantiateImageCodec(imageBytes);
@@ -56,7 +56,7 @@ class WatermarkRenderer {
     }
 
     // 等比限制最大边，避免超高分辨率导致 toImage 产生空白
-    final double scale = (_maxDimension / (srcWidth > srcHeight ? srcWidth : srcHeight))
+    final double scale = (maxDimension / (srcWidth > srcHeight ? srcWidth : srcHeight))
         .clamp(0.0, 1.0);
     final int outWidth = (srcWidth * scale).round();
     final int outHeight = (srcHeight * scale).round();

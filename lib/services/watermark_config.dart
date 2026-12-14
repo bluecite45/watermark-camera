@@ -20,6 +20,7 @@ class WatermarkConfig {
   static const String _keyShowLocation = 'watermark_show_location';
   static const String _keyShowAddress = 'watermark_show_address';
   static const String _keyFontSize = 'watermark_font_size';
+  static const String _keyResolution = 'watermark_resolution';
   static const String _keyAnchor = 'watermark_anchor';
   static const String _keyOffsetX = 'watermark_offset_x';
   static const String _keyOffsetY = 'watermark_offset_y';
@@ -41,6 +42,9 @@ class WatermarkConfig {
   bool showLocation;
   bool showAddress;
   double fontSize;
+
+  /// 拍照分辨率档位：low/medium/high/veryHigh，默认 medium（标准，兼顾清晰与性能）
+  String resolution;
 
   /// 水印锚点位置（九宫格），默认左下
   WatermarkAnchor anchor;
@@ -69,6 +73,7 @@ class WatermarkConfig {
     this.showLocation = true,
     this.showAddress = true,
     this.fontSize = 48,
+    this.resolution = 'medium',
     this.anchor = WatermarkAnchor.bottomLeft,
     this.offsetX = 0.0,
     this.offsetY = 0.0,
@@ -87,6 +92,7 @@ class WatermarkConfig {
       showLocation: prefs.getBool(_keyShowLocation) ?? true,
       showAddress: prefs.getBool(_keyShowAddress) ?? true,
       fontSize: prefs.getDouble(_keyFontSize) ?? 48,
+      resolution: prefs.getString(_keyResolution) ?? 'medium',
       anchor: WatermarkAnchor.values[prefs.getInt(_keyAnchor) ??
           WatermarkAnchor.bottomLeft.index],
       offsetX: prefs.getDouble(_keyOffsetX) ?? 0.0,
@@ -106,6 +112,7 @@ class WatermarkConfig {
     await prefs.setBool(_keyShowLocation, showLocation);
     await prefs.setBool(_keyShowAddress, showAddress);
     await prefs.setDouble(_keyFontSize, fontSize);
+    await prefs.setString(_keyResolution, resolution);
     await prefs.setInt(_keyAnchor, anchor.index);
     await prefs.setDouble(_keyOffsetX, offsetX);
     await prefs.setDouble(_keyOffsetY, offsetY);
