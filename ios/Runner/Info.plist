@@ -42,7 +42,11 @@
 
 	<!-- 相机 -->
 	<key>NSCameraUsageDescription</key>
-	<string>需要使用相机拍摄带水印的照片</string>
+	<string>需要使用相机拍摄带水印的照片和视频</string>
+
+	<!-- 麦克风（录像时录制声音，可选） -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>开启「录像时录制声音」后，用于录制视频声音</string>
 
 	<!-- 定位 -->
 	<key>NSLocationWhenInUseUsageDescription</key>

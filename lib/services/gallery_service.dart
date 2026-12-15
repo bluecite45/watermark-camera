@@ -30,6 +30,15 @@ class GalleryService {
     return tempPath;
   }
 
+  /// 保存视频到系统图库
+  ///
+  /// [videoPath] 为录像生成的临时文件路径。
+  static Future<String> saveVideoToGallery(String videoPath) async {
+    // camera 插件返回的文件即 .mp4，直接交给 gal 存相册
+    await Gal.putVideo(videoPath, album: '水印相机');
+    return videoPath;
+  }
+
   /// 检查相册写入权限（安卓 13+ 需细分，iOS 需 NSPhotoLibraryAddUsageDescription）
   static Future<bool> hasGalleryPermission() async {
     return await Gal.hasAccess(toAlbum: true);

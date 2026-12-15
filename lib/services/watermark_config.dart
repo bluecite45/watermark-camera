@@ -21,6 +21,8 @@ class WatermarkConfig {
   static const String _keyShowAddress = 'watermark_show_address';
   static const String _keyFontSize = 'watermark_font_size';
   static const String _keyResolution = 'watermark_resolution';
+  static const String _keyVideoQuality = 'watermark_video_quality';
+  static const String _keyRecordAudio = 'watermark_record_audio';
   static const String _keyAnchor = 'watermark_anchor';
   static const String _keyOffsetX = 'watermark_offset_x';
   static const String _keyOffsetY = 'watermark_offset_y';
@@ -45,6 +47,12 @@ class WatermarkConfig {
 
   /// 拍照分辨率档位：low/medium/high/veryHigh，默认 medium（标准，兼顾清晰与性能）
   String resolution;
+
+  /// 录像质量档位：low/medium/high/veryHigh，默认 medium（480p，兼顾清晰与流畅）
+  String videoQuality;
+
+  /// 录像时是否录制声音，默认关闭（静音录像，避免录音权限打扰）
+  bool recordAudio;
 
   /// 水印锚点位置（九宫格），默认左下
   WatermarkAnchor anchor;
@@ -74,6 +82,8 @@ class WatermarkConfig {
     this.showAddress = true,
     this.fontSize = 48,
     this.resolution = 'medium',
+    this.videoQuality = 'medium',
+    this.recordAudio = false,
     this.anchor = WatermarkAnchor.bottomLeft,
     this.offsetX = 0.0,
     this.offsetY = 0.0,
@@ -93,6 +103,8 @@ class WatermarkConfig {
       showAddress: prefs.getBool(_keyShowAddress) ?? true,
       fontSize: prefs.getDouble(_keyFontSize) ?? 48,
       resolution: prefs.getString(_keyResolution) ?? 'medium',
+      videoQuality: prefs.getString(_keyVideoQuality) ?? 'medium',
+      recordAudio: prefs.getBool(_keyRecordAudio) ?? false,
       anchor: WatermarkAnchor.values[prefs.getInt(_keyAnchor) ??
           WatermarkAnchor.bottomLeft.index],
       offsetX: prefs.getDouble(_keyOffsetX) ?? 0.0,
@@ -113,6 +125,8 @@ class WatermarkConfig {
     await prefs.setBool(_keyShowAddress, showAddress);
     await prefs.setDouble(_keyFontSize, fontSize);
     await prefs.setString(_keyResolution, resolution);
+    await prefs.setString(_keyVideoQuality, videoQuality);
+    await prefs.setBool(_keyRecordAudio, recordAudio);
     await prefs.setInt(_keyAnchor, anchor.index);
     await prefs.setDouble(_keyOffsetX, offsetX);
     await prefs.setDouble(_keyOffsetY, offsetY);

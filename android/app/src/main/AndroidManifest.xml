@@ -2,6 +2,8 @@
 
     <!-- 相机 -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 录像录音（设置中开启「录像时录制声音」时使用） -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 定位 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />

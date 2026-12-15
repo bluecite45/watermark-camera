@@ -1,14 +1,18 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:intl/intl.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../services/location_service.dart';
 import '../services/watermark_config.dart';
 import '../services/watermark_renderer.dart';
 import '../services/exif_service.dart';
 import '../services/gallery_service.dart';
+import '../services/media_store_service.dart';
 import '../services/update_service.dart';
 import '../widgets/update_dialog.dart';
+import 'media_gallery_page.dart';
 
 /// 相机主页面
 class CameraPage extends StatefulWidget {
@@ -27,6 +31,13 @@ class _CameraPageState extends State<CameraPage>
   bool _isCapturing = false;
   bool _isLoading = true;
   String _statusText = '正在初始化...';
+
+  // 录像相关状态
+  bool _isVideoMode = false;
+  bool _isRecording = false;
+  int _recordSeconds = 0;
+  Timer? _recordTimer;
+  bool _microphoneGranted = false; // 录像录音权限实际授予状态
 
   LocationResult? _currentLocation;
   WatermarkConfig _config = WatermarkConfig();
@@ -107,10 +118,16 @@ class _CameraPageState extends State<CameraPage>
     // 先释放旧控制器再重建，避免重复初始化导致黑屏/资源泄漏
     await _controller?.dispose();
     _controller = null;
+    // 拍照用拍照分辨率档位，录像用录像质量档位；两档独立配置互不干扰
+    final activePreset = _isVideoMode
+        ? _resolutionPreset(_config.videoQuality)
+        : _resolutionPreset(_config.resolution);
+    // 仅在录像模式、用户开启「录制声音」且已获麦克风权限时启用音频
+    final enableAudio = _isVideoMode && _config.recordAudio && _microphoneGranted;
     final controller = CameraController(
       _cameras[_cameraIndex],
-      _resolutionPreset(_config.resolution),
-      enableAudio: false,
+      activePreset,
+      enableAudio: enableAudio,
     );
     _controller = controller;
     try {
@@ -188,10 +205,130 @@ class _CameraPageState extends State<CameraPage>
   }
 
   Future<void> _switchCamera() async {
-    if (_cameras.length < 2 || _isCapturing) return;
+    if (_cameras.length < 2 || _isCapturing || _isRecording) return;
     _cameraIndex = (_cameraIndex + 1) % _cameras.length;
     setState(() => _isInitialized = false);
     await _initCamera();
+  }
+
+  /// 切换拍照/录像模式：按对应档位重建控制器
+  Future<void> _switchMode(bool toVideo) async {
+    if (_isCapturing || _isRecording || toVideo == _isVideoMode) return;
+
+    // 进入录像模式且开启录音时，先申请麦克风权限；拒绝则降级为静音
+    if (toVideo && _config.recordAudio) {
+      final status = await Permission.microphone.request();
+      _microphoneGranted = status.isGranted;
+      if (!_microphoneGranted && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未获麦克风权限，将以静音模式录像')),
+        );
+      }
+    }
+
+    setState(() {
+      _isVideoMode = toVideo;
+      _isInitialized = false;
+    });
+    await _initCamera(keepStatus: true);
+    if (mounted) {
+      setState(() => _statusText = toVideo ? '录像模式就绪' : '就绪');
+    }
+  }
+
+  /// 开始录像
+  Future<void> _startRecording() async {
+    if (_controller == null || !_isInitialized || _isRecording || _isCapturing) {
+      return;
+    }
+    try {
+      if (!_controller!.value.isInitialized) {
+        await _initCamera(keepStatus: true);
+      }
+      if (_controller == null || !_controller!.value.isInitialized) {
+        throw Exception('相机尚未就绪，请稍候重试');
+      }
+      if (_currentLocation == null) await _refreshLocation();
+
+      await _controller!.startVideoRecording();
+      _recordSeconds = 0;
+      if (mounted) {
+        setState(() {
+          _isRecording = true;
+          _statusText = '正在录制 00:00';
+        });
+      }
+      _recordTimer?.cancel();
+      _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        _recordSeconds++;
+        if (mounted) {
+          setState(() {
+            final m = _recordSeconds ~/ 60;
+            final s = _recordSeconds % 60;
+            _statusText = '正在录制 ${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+          });
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('开始录像失败: $e')),
+        );
+      }
+    }
+  }
+
+  /// 停止录像并保存
+  Future<void> _stopRecording() async {
+    if (!_isRecording || _controller == null) return;
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    setState(() => _isRecording = false);
+    try {
+      final video = await _controller!.stopVideoRecording();
+      final createdAt = DateTime.now();
+
+      // 保存到系统图库
+      final hasGallery = await GalleryService.hasGalleryPermission();
+      if (!hasGallery) await GalleryService.requestGalleryPermission();
+      await GalleryService.saveVideoToGallery(video.path);
+
+      // 写入本地媒体索引（含元数据与签名），供「我的作品」查看
+      final loc = _currentLocation;
+      await MediaStoreService.saveVideo(
+        sourcePath: video.path,
+        address: loc?.address ?? '',
+        coordText: loc?.coordText ?? '',
+        customText: _config.customText,
+        createdAt: createdAt,
+      );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('视频已保存到图库')),
+        );
+        setState(() => _statusText = '视频已保存');
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('保存视频失败: $e')),
+        );
+      }
+    }
+  }
+
+  /// 拍照/录像快门统一入口
+  void _onShutterTap() {
+    if (_isVideoMode) {
+      if (_isRecording) {
+        _stopRecording();
+      } else {
+        _startRecording();
+      }
+    } else {
+      _capture();
+    }
   }
 
   Future<void> _capture() async {
@@ -273,9 +410,19 @@ class _CameraPageState extends State<CameraPage>
       if (!hasGallery) {
         await GalleryService.requestGalleryPermission();
       }
+      final savedAt = DateTime.now();
       await GalleryService.saveToGallery(
         signedBytes,
-        fileName: 'watermark_${DateTime.now().millisecondsSinceEpoch}',
+        fileName: 'watermark_${savedAt.millisecondsSinceEpoch}',
+      );
+
+      // 写入本地媒体索引（含元数据与签名），供「我的作品」查看
+      await MediaStoreService.savePhoto(
+        bytes: signedBytes,
+        address: _currentLocation!.address,
+        coordText: _currentLocation!.coordText,
+        customText: _config.customText,
+        createdAt: savedAt,
       );
 
       if (mounted) {
@@ -323,6 +470,8 @@ class _CameraPageState extends State<CameraPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _recordTimer?.cancel();
+    _recordTimer = null;
     _controller?.dispose();
     super.dispose();
   }
@@ -386,11 +535,70 @@ class _CameraPageState extends State<CameraPage>
                   IconButton(
                     icon: const Icon(Icons.my_location, color: Colors.white),
                     onPressed: _refreshLocation,
+                    tooltip: '刷新定位',
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.settings, color: Colors.white),
+                    onPressed: _isRecording ? null : () => _openSettings(),
+                    tooltip: '设置',
                   ),
                 ],
               ),
             ),
           ),
+
+          // 模式切换（拍照 / 录像）
+          if (!_isRecording)
+            Positioned(
+              bottom: 132,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _modeChip('拍照', false),
+                      _modeChip('录像', true),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          // 录制中提示
+          if (_isRecording)
+            Positioned(
+              top: 90,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 14, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.fiber_manual_record,
+                          color: Colors.red, size: 14),
+                      const SizedBox(width: 6),
+                      Text(_statusText,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 13)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
 
           // 底部操作栏
           Positioned(
@@ -401,30 +609,74 @@ class _CameraPageState extends State<CameraPage>
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
                 IconButton(
-                  icon: const Icon(Icons.flip_camera_ios,
-                      color: Colors.white, size: 32),
-                  onPressed: _switchCamera,
+                  icon: const Icon(Icons.photo_library,
+                      color: Colors.white, size: 30),
+                  onPressed: _isRecording
+                      ? null
+                      : () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const MediaGalleryPage(),
+                            ),
+                          ),
+                  tooltip: '我的作品',
                 ),
                 GestureDetector(
-                  onTap: _capture,
+                  onTap: _isCapturing || !_isInitialized ? null : _onShutterTap,
                   child: Container(
                     width: 72,
                     height: 72,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 4),
-                      color: _isCapturing ? Colors.grey : Colors.white,
+                      border: Border.all(
+                        color: _isRecording ? Colors.red : Colors.white,
+                        width: 4,
+                      ),
+                      color: _isRecording
+                          ? Colors.red
+                          : (_isCapturing ? Colors.grey : Colors.white),
+                      borderRadius: _isRecording
+                          ? BorderRadius.circular(12)
+                          : null,
                     ),
+                    child: _isRecording
+                        ? const Icon(Icons.stop, color: Colors.white, size: 32)
+                        : null,
                   ),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.settings, color: Colors.white, size: 32),
-                  onPressed: () => _openSettings(),
+                  icon: const Icon(Icons.flip_camera_ios,
+                      color: Colors.white, size: 30),
+                  onPressed: _switchCamera,
+                  tooltip: '切换摄像头',
                 ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 拍照/录像模式切换标签
+  Widget _modeChip(String label, bool isVideo) {
+    final selected = _isVideoMode == isVideo;
+    return GestureDetector(
+      onTap: () => _switchMode(isVideo),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? Colors.white : Colors.transparent,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.black : Colors.white,
+            fontWeight: FontWeight.w600,
+            fontSize: 13,
+          ),
+        ),
       ),
     );
   }
@@ -514,10 +766,23 @@ class _CameraPageState extends State<CameraPage>
     );
     if (result == true) {
       final oldResolution = _config.resolution;
+      final oldVideoQuality = _config.videoQuality;
+      final oldRecordAudio = _config.recordAudio;
       _config = await WatermarkConfig.load();
       setState(() {});
-      // 分辨率变更：重建相机控制器使新档位生效
-      if (_config.resolution != oldResolution) {
+      // 录音开关变更：在录像模式下重新确认麦克风权限
+      if (_config.recordAudio != oldRecordAudio && _isVideoMode) {
+        if (_config.recordAudio) {
+          final status = await Permission.microphone.request();
+          _microphoneGranted = status.isGranted;
+        } else {
+          _microphoneGranted = false;
+        }
+      }
+      // 分辨率/录像质量/录音开关变更：重建相机控制器使新设置生效
+      if (_config.resolution != oldResolution ||
+          _config.videoQuality != oldVideoQuality ||
+          _config.recordAudio != oldRecordAudio) {
         await _initCamera(keepStatus: true);
       }
       // 配置变更（尤其高德 Key）后立即重新定位生效
@@ -760,6 +1025,44 @@ class _SettingsPageState extends State<SettingsPage> {
                 '分辨率越高照片越清晰，但占用内存与处理时间也越大；低端机建议标准档。',
                 style: TextStyle(fontSize: 11, color: Colors.grey),
               ),
+            ),
+            const SizedBox(height: 16),
+            const Text('录像质量:',
+                style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            DropdownButtonFormField<String>(
+              initialValue: _config.videoQuality,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              ),
+              items: const [
+                DropdownMenuItem(
+                    value: 'low', child: Text('省电（约 360p，最省空间）')),
+                DropdownMenuItem(
+                    value: 'medium', child: Text('标准（约 480p，推荐）')),
+                DropdownMenuItem(
+                    value: 'high', child: Text('高清（约 720p）')),
+                DropdownMenuItem(
+                    value: 'veryHigh', child: Text('超清（约 1080p，占空间大）')),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _config.videoQuality = v);
+              },
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                '录像质量独立于此处的拍照分辨率；质量越高文件越大，低端机建议标准档。',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ),
+            SwitchListTile(
+              title: const Text('录像时录制声音'),
+              subtitle: const Text('关闭则静音录像（默认）；开启需授权麦克风'),
+              value: _config.recordAudio,
+              onChanged: (v) => setState(() => _config.recordAudio = v),
             ),
             const SizedBox(height: 16),
             Row(
