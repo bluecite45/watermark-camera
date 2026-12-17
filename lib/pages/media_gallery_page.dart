@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:video_player/video_player.dart';
 
 import '../services/media_store_service.dart';
@@ -229,6 +230,17 @@ class _MediaViewerPageState extends State<MediaViewerPage> {
     super.dispose();
   }
 
+  /// 内置播放器失败时的兜底：交给系统播放器播放本地文件。
+  Future<void> _openWithSystemPlayer() async {
+    final result = await OpenFilex.open(widget.record.filePath);
+    if (!mounted) return;
+    if (result.type != ResultType.done) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('系统播放器打开失败：${result.message}')),
+      );
+    }
+  }
+
   Future<void> _confirmDelete() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -302,9 +314,19 @@ class _MediaViewerPageState extends State<MediaViewerPage> {
                                 textAlign: TextAlign.center,
                               ),
                               const SizedBox(height: 12),
-                              ElevatedButton(
-                                onPressed: _initVideo,
-                                child: const Text('重试'),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  OutlinedButton(
+                                    onPressed: _initVideo,
+                                    child: const Text('重试'),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  ElevatedButton(
+                                    onPressed: _openWithSystemPlayer,
+                                    child: const Text('用系统播放器打开'),
+                                  ),
+                                ],
                               ),
                             ],
                           ),

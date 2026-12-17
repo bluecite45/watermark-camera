@@ -1,7 +1,7 @@
 name: watermark_camera
 description: 水印相机 - 自动定位、定位信息防篡改、自动存图库、可编辑水印信息
 publish_to: 'none'
-version: 1.6.1+12
+version: 1.6.2+13
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -54,6 +54,12 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^3.0.1
+
+# 本地化 Android 播放器：开启解码器软硬回退，规避部分国产机型
+# MediaCodec 硬解失败（format_supported=YES 仍报 MediaCodecVideoRenderer error）。
+dependency_overrides:
+  video_player_android:
+    path: plugins/video_player_android
 
 flutter:
   uses-material-design: true
