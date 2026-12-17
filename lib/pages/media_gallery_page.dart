@@ -101,6 +101,7 @@ class _MediaGalleryPageState extends State<MediaGalleryPage> {
               Image.file(
                 File(record.filePath),
                 fit: BoxFit.cover,
+                cacheWidth: 360,
                 errorBuilder: (_, __, ___) => const ColoredBox(
                   color: Colors.black12,
                   child: Icon(Icons.broken_image, color: Colors.grey),
@@ -146,6 +147,9 @@ class MediaViewerPage extends StatefulWidget {
 class _MediaViewerPageState extends State<MediaViewerPage> {
   VideoPlayerController? _videoController;
   bool _videoReady = false;
+  bool _videoInitializing = false;
+  String? _videoError;
+  bool _lastPlaying = false;
 
   @override
   void initState() {
@@ -154,24 +158,74 @@ class _MediaViewerPageState extends State<MediaViewerPage> {
   }
 
   Future<void> _initVideo() async {
+    if (_videoInitializing) return;
+    _videoInitializing = true;
+    final old = _videoController;
+    _videoController = null;
+    _videoReady = false;
+    _videoError = null;
+    _lastPlaying = false;
+    try {
+      old?.removeListener(_onVideoStateChanged);
+      await old?.dispose();
+    } catch (_) {}
+    if (!mounted) {
+      _videoInitializing = false;
+      return;
+    }
+    if (widget.record.isVideo) setState(() {});
+
     final c = VideoPlayerController.file(File(widget.record.filePath));
     _videoController = c;
+    c.addListener(_onVideoStateChanged);
     try {
       await c.initialize();
-      if (!mounted) return;
-      setState(() => _videoReady = true);
+      // 初始化期间页面可能已关闭或发起重试
+      if (!mounted || !identical(_videoController, c)) {
+        c.removeListener(_onVideoStateChanged);
+        try {
+          await c.dispose();
+        } catch (_) {}
+        return;
+      }
+      setState(() {
+        _videoReady = true;
+        _videoError = null;
+      });
       await c.play();
     } catch (e) {
+      if (identical(_videoController, c)) {
+        _videoController = null;
+        _videoReady = false;
+      }
+      c.removeListener(_onVideoStateChanged);
+      try {
+        await c.dispose();
+      } catch (_) {}
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('视频加载失败: $e')),
-      );
+      setState(() {
+        _videoError = e.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      _videoInitializing = false;
+    }
+  }
+
+  /// 仅在播放/暂停状态变化时重建，避免进度更新导致高频刷新
+  void _onVideoStateChanged() {
+    final playing = _videoController?.value.isPlaying ?? false;
+    if (playing != _lastPlaying && mounted) {
+      _lastPlaying = playing;
+      setState(() {});
     }
   }
 
   @override
   void dispose() {
-    _videoController?.dispose();
+    final c = _videoController;
+    _videoController = null;
+    c?.removeListener(_onVideoStateChanged);
+    c?.dispose();
     super.dispose();
   }
 
@@ -194,6 +248,13 @@ class _MediaViewerPageState extends State<MediaViewerPage> {
       ),
     );
     if (ok == true && mounted) {
+      // 删除前先暂停并释放视频控制器，避免占用的文件句柄导致删除失败
+      final c = _videoController;
+      if (c != null) {
+        try {
+          await c.pause();
+        } catch (_) {}
+      }
       await MediaStoreService.delete(widget.record);
       if (mounted) Navigator.pop(context, true);
     }
@@ -225,16 +286,52 @@ class _MediaViewerPageState extends State<MediaViewerPage> {
           Expanded(
             child: Center(
               child: r.isVideo
-                  ? (_videoReady && _videoController != null
-                      ? AspectRatio(
-                          aspectRatio: _videoController!.value.aspectRatio,
-                          child: VideoPlayer(_videoController!),
+                  ? (_videoError != null
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.error_outline,
+                                  color: Colors.orangeAccent, size: 48),
+                              const SizedBox(height: 12),
+                              Text(
+                                '视频加载失败：$_videoError',
+                                style: const TextStyle(
+                                    color: Colors.white70, fontSize: 13),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 12),
+                              ElevatedButton(
+                                onPressed: _initVideo,
+                                child: const Text('重试'),
+                              ),
+                            ],
+                          ),
                         )
-                      : const CircularProgressIndicator(color: Colors.white))
+                      : (_videoReady && _videoController != null
+                          ? AspectRatio(
+                              aspectRatio: _videoController!.value.aspectRatio,
+                              child: VideoPlayer(_videoController!),
+                            )
+                          : const CircularProgressIndicator(
+                              color: Colors.white)))
                   : InteractiveViewer(
                       minScale: 0.5,
                       maxScale: 4.0,
-                      child: Image.file(File(r.filePath)),
+                      child: Image.file(
+                        File(r.filePath),
+                        errorBuilder: (_, __, ___) => const Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.broken_image,
+                                color: Colors.white54, size: 56),
+                            SizedBox(height: 8),
+                            Text('图片加载失败',
+                                style: TextStyle(color: Colors.white54)),
+                          ],
+                        ),
+                      ),
                     ),
             ),
           ),

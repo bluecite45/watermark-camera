@@ -19,13 +19,14 @@ class GalleryService {
     final tempFile = File(tempPath);
     await tempFile.writeAsBytes(imageBytes);
 
-    // 保存到系统图库
-    await Gal.putImage(tempPath, album: '水印相机');
-
-    // 清理临时文件
+    // 保存到系统图库；无论成功与否都清理临时文件
     try {
-      await tempFile.delete();
-    } catch (_) {}
+      await Gal.putImage(tempPath, album: '水印相机');
+    } finally {
+      try {
+        await tempFile.delete();
+      } catch (_) {}
+    }
 
     return tempPath;
   }

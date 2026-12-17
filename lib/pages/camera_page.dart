@@ -29,15 +29,25 @@ class _CameraPageState extends State<CameraPage>
   int _cameraIndex = 0;
   bool _isInitialized = false;
   bool _isCapturing = false;
-  bool _isLoading = true;
   String _statusText = '正在初始化...';
+
+  // 相机初始化代次：并发调用（切换模式/摄像头、生命周期恢复）时
+  // 只有最新一次初始化结果生效，避免旧控制器覆盖新控制器或泄漏。
+  int _cameraGen = 0;
+  bool _isSwitching = false; // 正在切换摄像头/拍照录像模式或重建控制器
 
   // 录像相关状态
   bool _isVideoMode = false;
   bool _isRecording = false;
+  bool _isStartingRecording = false;
+  bool _isStoppingRecording = false;
+  Future<void>? _stoppingFuture;
   int _recordSeconds = 0;
   Timer? _recordTimer;
+  Timer? _previewTimer; // 仅用于刷新实时水印预览中的时间
   bool _microphoneGranted = false; // 录像录音权限实际授予状态
+  Future<void>? _locatingFuture; // 正在进行中的定位请求，避免重复并发
+  Future<void>? _pauseTask; // 后台释放相机的异步任务
 
   LocationResult? _currentLocation;
   WatermarkConfig _config = WatermarkConfig();
@@ -47,6 +57,18 @@ class _CameraPageState extends State<CameraPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // 实时预览中的时间每秒刷新一次；仅在预览可见时触发重建
+    _previewTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (ModalRoute.of(context)?.isCurrent == false) return;
+      if (_config.showTime &&
+          _isInitialized &&
+          _currentLocation != null &&
+          !_isCapturing &&
+          !_isRecording) {
+        setState(() {});
+      }
+    });
     _init();
   }
 
@@ -54,6 +76,7 @@ class _CameraPageState extends State<CameraPage>
     try {
       _config = await WatermarkConfig.load();
       _cameras = await availableCameras();
+      if (!mounted) return;
 
       // 优先后置摄像头
       _cameraIndex = _cameras.indexWhere((c) =>
@@ -62,13 +85,15 @@ class _CameraPageState extends State<CameraPage>
 
       await _initCamera();
       await _refreshLocation();
+      if (!mounted) return;
       _currentVersion = await UpdateService.currentVersion();
       // 启动后台静默检查更新（网络异常不打扰用户）
       if (_config.autoCheckUpdate) _autoCheckUpdate();
     } catch (e) {
+      if (!mounted) return;
       setState(() {
+        _isInitialized = false;
         _statusText = '初始化失败: $e';
-        _isLoading = false;
       });
     }
   }
@@ -105,19 +130,23 @@ class _CameraPageState extends State<CameraPage>
   }
 
   Future<void> _initCamera({bool keepStatus = false}) async {
+    final gen = ++_cameraGen;
+    final old = _controller;
+    _controller = null;
+    // 先释放旧控制器再重建，避免重复初始化导致黑屏/资源泄漏
+    await _safeDispose(old);
+    // 释放期间可能已有更新的初始化请求，本次调用直接退出
+    if (gen != _cameraGen) return;
+
     if (_cameras.isEmpty) {
       if (mounted) {
         setState(() {
           _isInitialized = false;
-          _isLoading = false;
           _statusText = '未找到可用摄像头';
         });
       }
       return;
     }
-    // 先释放旧控制器再重建，避免重复初始化导致黑屏/资源泄漏
-    await _controller?.dispose();
-    _controller = null;
     // 拍照用拍照分辨率档位，录像用录像质量档位；两档独立配置互不干扰
     final activePreset = _isVideoMode
         ? _resolutionPreset(_config.videoQuality)
@@ -132,46 +161,87 @@ class _CameraPageState extends State<CameraPage>
     _controller = controller;
     try {
       await controller.initialize();
-      if (!mounted) return;
+      // 已被后续初始化取代：释放本次控制器，避免覆盖与泄漏
+      if (gen != _cameraGen) {
+        if (identical(_controller, controller)) _controller = null;
+        await _safeDispose(controller);
+        return;
+      }
+      if (!mounted) {
+        if (identical(_controller, controller)) _controller = null;
+        await _safeDispose(controller);
+        return;
+      }
       if (!controller.value.isInitialized) {
         setState(() {
           _isInitialized = false;
-          _isLoading = false;
           _statusText = '相机初始化失败，请重试';
         });
         return;
       }
       setState(() {
         _isInitialized = true;
-        _isLoading = false;
         if (!keepStatus) _statusText = '就绪';
       });
     } catch (e) {
+      if (gen != _cameraGen) {
+        if (identical(_controller, controller)) _controller = null;
+        await _safeDispose(controller);
+        return;
+      }
       if (!mounted) return;
       setState(() {
         _isInitialized = false;
-        _isLoading = false;
         _statusText = '相机初始化失败: $e';
       });
     }
   }
 
-  Future<void> _refreshLocation() async {
+  Future<void> _safeDispose(CameraController? controller) async {
+    if (controller == null) return;
+    try {
+      await controller.dispose();
+    } catch (_) {
+      // 控制器可能尚未完成初始化即被释放，忽略释放阶段的异常
+    }
+  }
+
+  /// 刷新定位（同一时刻只保留一个定位请求，并发调用复用同一 Future）
+  Future<void> _refreshLocation() {
+    final pending = _locatingFuture;
+    if (pending != null) return pending;
+    final future = _doRefreshLocation();
+    _locatingFuture = future;
+    return future.whenComplete(() {
+      if (identical(_locatingFuture, future)) _locatingFuture = null;
+    });
+  }
+
+  Future<void> _doRefreshLocation() async {
     try {
       final hasPermission = await LocationService.requestPermission();
+      if (!mounted) return;
       if (!hasPermission) {
-        setState(() => _statusText = '定位权限未授予');
+        if (!_isRecording) {
+          setState(() => _statusText = '定位权限未授予');
+        }
         return;
       }
       final loc = await LocationService.getCurrentLocation(
         amapKey: _config.amapKey,
       );
+      if (!mounted) return;
       setState(() {
         _currentLocation = loc;
-        _statusText = loc.addressSource == 'amap' ? '已定位·高德' : '已定位';
+        if (!_isRecording) {
+          _statusText = loc.addressSource == 'amap' ? '已定位·高德' : '已定位';
+        }
       });
     } catch (e) {
-      setState(() => _statusText = '定位失败: $e');
+      if (!mounted) return;
+      if (!_isRecording) {
+        setState(() => _statusText = '定位失败: $e');
+      }
     }
   }
 
@@ -205,42 +275,77 @@ class _CameraPageState extends State<CameraPage>
   }
 
   Future<void> _switchCamera() async {
-    if (_cameras.length < 2 || _isCapturing || _isRecording) return;
-    _cameraIndex = (_cameraIndex + 1) % _cameras.length;
-    setState(() => _isInitialized = false);
-    await _initCamera();
+    if (_cameras.length < 2 ||
+        _isCapturing ||
+        _isRecording ||
+        _isStartingRecording ||
+        _isStoppingRecording ||
+        _isSwitching) {
+      return;
+    }
+    _isSwitching = true;
+    try {
+      _cameraIndex = (_cameraIndex + 1) % _cameras.length;
+      if (mounted) setState(() => _isInitialized = false);
+      await _initCamera();
+    } finally {
+      _isSwitching = false;
+    }
   }
 
   /// 切换拍照/录像模式：按对应档位重建控制器
   Future<void> _switchMode(bool toVideo) async {
-    if (_isCapturing || _isRecording || toVideo == _isVideoMode) return;
-
-    // 进入录像模式且开启录音时，先申请麦克风权限；拒绝则降级为静音
-    if (toVideo && _config.recordAudio) {
-      final status = await Permission.microphone.request();
-      _microphoneGranted = status.isGranted;
-      if (!_microphoneGranted && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('未获麦克风权限，将以静音模式录像')),
-        );
-      }
+    if (_isSwitching ||
+        _isCapturing ||
+        _isRecording ||
+        _isStartingRecording ||
+        _isStoppingRecording ||
+        toVideo == _isVideoMode) {
+      return;
     }
+    _isSwitching = true;
+    try {
+      // 进入录像模式且开启录音时，先申请麦克风权限；拒绝则降级为静音
+      if (toVideo && _config.recordAudio) {
+        final status = await Permission.microphone.request();
+        if (!mounted) return;
+        _microphoneGranted = status.isGranted;
+        if (!_microphoneGranted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('未获麦克风权限，将以静音模式录像')),
+          );
+        }
+      }
+      if (!mounted) return;
 
-    setState(() {
-      _isVideoMode = toVideo;
-      _isInitialized = false;
-    });
-    await _initCamera(keepStatus: true);
-    if (mounted) {
-      setState(() => _statusText = toVideo ? '录像模式就绪' : '就绪');
+      setState(() {
+        _isVideoMode = toVideo;
+        _isInitialized = false;
+      });
+      await _initCamera(keepStatus: true);
+      if (!mounted) return;
+      // 初始化失败时保留错误状态，不覆盖为「就绪」
+      if (_isInitialized) {
+        setState(() => _statusText = toVideo ? '录像模式就绪' : '就绪');
+      }
+    } finally {
+      _isSwitching = false;
     }
   }
 
   /// 开始录像
   Future<void> _startRecording() async {
-    if (_controller == null || !_isInitialized || _isRecording || _isCapturing) {
+    if (_controller == null ||
+        !_isInitialized ||
+        _isRecording ||
+        _isStartingRecording ||
+        _isStoppingRecording ||
+        _isCapturing ||
+        _isSwitching) {
       return;
     }
+    _isStartingRecording = true;
+    if (mounted) setState(() {});
     try {
       if (!_controller!.value.isInitialized) {
         await _initCamera(keepStatus: true);
@@ -249,25 +354,30 @@ class _CameraPageState extends State<CameraPage>
         throw Exception('相机尚未就绪，请稍候重试');
       }
       if (_currentLocation == null) await _refreshLocation();
-
-      await _controller!.startVideoRecording();
-      _recordSeconds = 0;
-      if (mounted) {
-        setState(() {
-          _isRecording = true;
-          _statusText = '正在录制 00:00';
-        });
+      // 等待定位期间状态可能已变化（页面销毁、切后台释放相机等）
+      if (!mounted) return;
+      final controller = _controller;
+      if (controller == null || !controller.value.isInitialized) {
+        throw Exception('相机尚未就绪，请稍候重试');
       }
+
+      await controller.startVideoRecording();
+      if (!mounted) {
+        // 页面已销毁：立即结束录像，避免遗留录制会话
+        try {
+          await controller.stopVideoRecording();
+        } catch (_) {}
+        return;
+      }
+      _recordSeconds = 0;
+      setState(() {
+        _isRecording = true;
+        _statusText = '正在录制';
+      });
       _recordTimer?.cancel();
       _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        _recordSeconds++;
-        if (mounted) {
-          setState(() {
-            final m = _recordSeconds ~/ 60;
-            final s = _recordSeconds % 60;
-            _statusText = '正在录制 ${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
-          });
-        }
+        if (!mounted) return;
+        setState(() => _recordSeconds++);
       });
     } catch (e) {
       if (mounted) {
@@ -275,35 +385,82 @@ class _CameraPageState extends State<CameraPage>
           SnackBar(content: Text('开始录像失败: $e')),
         );
       }
+    } finally {
+      _isStartingRecording = false;
+      if (mounted) setState(() {});
     }
   }
 
-  /// 停止录像并保存
-  Future<void> _stopRecording() async {
-    if (!_isRecording || _controller == null) return;
+  String get _recordTimeText {
+    final m = _recordSeconds ~/ 60;
+    final s = _recordSeconds % 60;
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+
+  /// 停止录像并保存（同一时刻只允许一次停止流程）
+  Future<void> _stopRecording() {
+    if (!_isRecording || _controller == null) {
+      return _stoppingFuture ?? Future<void>.value();
+    }
+    final future = _doStopRecording();
+    _stoppingFuture = future;
+    return future.whenComplete(() {
+      if (identical(_stoppingFuture, future)) _stoppingFuture = null;
+    });
+  }
+
+  Future<void> _doStopRecording() async {
     _recordTimer?.cancel();
     _recordTimer = null;
-    setState(() => _isRecording = false);
+    _isStoppingRecording = true;
+    _isRecording = false;
+    if (mounted) setState(() {});
     try {
-      final video = await _controller!.stopVideoRecording();
+      final controller = _controller;
+      if (controller == null || !controller.value.isInitialized) {
+        throw Exception('相机已释放，录像未能保存');
+      }
+      final video = await controller.stopVideoRecording();
       final createdAt = DateTime.now();
-
-      // 保存到系统图库
-      final hasGallery = await GalleryService.hasGalleryPermission();
-      if (!hasGallery) await GalleryService.requestGalleryPermission();
-      await GalleryService.saveVideoToGallery(video.path);
-
-      // 写入本地媒体索引（含元数据与签名），供「我的作品」查看
       final loc = _currentLocation;
-      await MediaStoreService.saveVideo(
-        sourcePath: video.path,
-        address: loc?.address ?? '',
-        coordText: loc?.coordText ?? '',
-        customText: _config.customText,
-        createdAt: createdAt,
-      );
 
-      if (mounted) {
+      // 1) 先保存一份到应用私有目录（我的作品），不依赖系统图库权限
+      Object? storeError;
+      try {
+        await MediaStoreService.saveVideo(
+          sourcePath: video.path,
+          address: loc?.address ?? '',
+          coordText: loc?.coordText ?? '',
+          customText: _config.customText,
+          createdAt: createdAt,
+        );
+      } catch (e) {
+        storeError = e;
+      }
+
+      // 2) 再写入系统图库；失败不回滚本地作品，仅提示
+      String? galleryError;
+      try {
+        final hasGallery = await GalleryService.hasGalleryPermission();
+        if (!hasGallery) {
+          final granted = await GalleryService.requestGalleryPermission();
+          if (!granted) throw Exception('未获得相册写入权限');
+        }
+        await GalleryService.saveVideoToGallery(video.path);
+      } catch (e) {
+        galleryError = e.toString().replaceFirst('Exception: ', '');
+      }
+
+      if (storeError != null) {
+        throw Exception('保存到我的作品失败: $storeError');
+      }
+      if (!mounted) return;
+      if (galleryError != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('视频已保存到我的作品，但写入系统图库失败: $galleryError')),
+        );
+        setState(() => _statusText = '视频已保存到我的作品');
+      } else {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('视频已保存到图库')),
         );
@@ -315,6 +472,9 @@ class _CameraPageState extends State<CameraPage>
           SnackBar(content: Text('保存视频失败: $e')),
         );
       }
+    } finally {
+      _isStoppingRecording = false;
+      if (mounted) setState(() {});
     }
   }
 
@@ -332,24 +492,32 @@ class _CameraPageState extends State<CameraPage>
   }
 
   Future<void> _capture() async {
-    if (_controller == null || !_isInitialized || _isCapturing) return;
+    if (_controller == null ||
+        !_isInitialized ||
+        _isCapturing ||
+        _isSwitching ||
+        _isStartingRecording ||
+        _isStoppingRecording) {
+      return;
+    }
     setState(() => _isCapturing = true);
 
     const maxAttempts = 3; // 空白帧自动重拍次数
     try {
       // 相机就绪保护：切换/后台恢复后立即拍照可能取到空白帧
-      if (!_controller!.value.isInitialized) {
+      if (_controller == null || !_controller!.value.isInitialized) {
         await _initCamera(keepStatus: true);
       }
-      if (!_controller!.value.isInitialized) {
+      if (_controller == null || !_controller!.value.isInitialized) {
         throw Exception('相机尚未就绪，请稍候重试');
       }
 
-      // 确保有定位
+      // 确保有定位；本次拍照统一使用同一份定位数据，避免中途刷新导致元数据不一致
       if (_currentLocation == null) {
         await _refreshLocation();
       }
-      if (_currentLocation == null) {
+      final location = _currentLocation;
+      if (location == null) {
         throw Exception('未获取到定位，请检查定位权限');
       }
 
@@ -359,6 +527,7 @@ class _CameraPageState extends State<CameraPage>
         await Future<void>.delayed(
           Duration(milliseconds: attempt == 1 ? 150 : 300 * attempt),
         );
+        if (!mounted) return;
         if (_controller == null || !_controller!.value.isInitialized) {
           await _initCamera(keepStatus: true);
         }
@@ -372,14 +541,14 @@ class _CameraPageState extends State<CameraPage>
 
           final meta = WatermarkMeta(
             customText: _config.customText,
-            location: _currentLocation!,
+            location: location,
             capturedAt: DateTime.now(),
           );
 
           // 一次调用完成「水印烧录 + EXIF 签名 + JPEG 编码」，
           // 编码在后台 isolate 执行，UI 不卡顿；内部检测空白帧并触发重拍。
           signedBytes = await WatermarkRenderer.renderWatermark(
-            imageBytes: Uint8List.fromList(bytes),
+            imageBytes: bytes,
             meta: meta,
             fontSize: _config.fontSize,
             anchor: _config.anchor,
@@ -405,31 +574,45 @@ class _CameraPageState extends State<CameraPage>
         throw Exception('拍照失败，请重试');
       }
 
-      // 保存到图库
-      final hasGallery = await GalleryService.hasGalleryPermission();
-      if (!hasGallery) {
-        await GalleryService.requestGalleryPermission();
-      }
       final savedAt = DateTime.now();
-      await GalleryService.saveToGallery(
-        signedBytes,
-        fileName: 'watermark_${savedAt.millisecondsSinceEpoch}',
-      );
 
-      // 写入本地媒体索引（含元数据与签名），供「我的作品」查看
+      // 1) 先写入应用内「我的作品」索引，不依赖系统图库权限
       await MediaStoreService.savePhoto(
         bytes: signedBytes,
-        address: _currentLocation!.address,
-        coordText: _currentLocation!.coordText,
+        address: location.address,
+        coordText: location.coordText,
         customText: _config.customText,
         createdAt: savedAt,
       );
 
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已保存到图库')),
+      // 2) 再保存到系统图库；失败不回滚本地作品，仅提示
+      String? galleryError;
+      try {
+        final hasGallery = await GalleryService.hasGalleryPermission();
+        if (!hasGallery) {
+          final granted = await GalleryService.requestGalleryPermission();
+          if (!granted) throw Exception('未获得相册写入权限');
+        }
+        await GalleryService.saveToGallery(
+          signedBytes,
+          fileName: 'watermark_${savedAt.millisecondsSinceEpoch}',
         );
-        setState(() => _statusText = '已保存');
+      } catch (e) {
+        galleryError = e.toString().replaceFirst('Exception: ', '');
+      }
+
+      if (mounted) {
+        if (galleryError != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('已保存到我的作品，但写入系统图库失败: $galleryError')),
+          );
+          setState(() => _statusText = '已保存到我的作品');
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('已保存到图库')),
+          );
+          setState(() => _statusText = '已保存');
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -442,13 +625,43 @@ class _CameraPageState extends State<CameraPage>
         setState(() => _isCapturing = false);
         // 拍照或保存图库期间系统可能短暂切到后台导致相机被释放；
         // 此处兜底重建预览，避免界面停留在加载圈 +「已保存」的假死状态。
-        if (_controller == null || !_controller!.value.isInitialized) {
+        if (!_isSwitching &&
+            (_controller == null || !_controller!.value.isInitialized)) {
           _initCamera(keepStatus: true);
         }
       }
     }
   }
 
+  /// 进入后台或被销毁：先结束正在进行的录像，再释放相机
+  Future<void> _handleAppPaused() async {
+    final gen = ++_cameraGen;
+    if (_isRecording) {
+      await _stopRecording();
+    } else if (_stoppingFuture != null) {
+      await _stoppingFuture;
+    }
+    if (gen != _cameraGen) return; // 期间已被恢复前台重新初始化
+    final old = _controller;
+    _controller = null;
+    await _safeDispose(old);
+    if (!mounted || gen != _cameraGen) return;
+    setState(() => _isInitialized = false);
+  }
+
+  Future<void> _handleAppResumed() async {
+    final pendingPause = _pauseTask;
+    if (pendingPause != null) {
+      try {
+        await pendingPause;
+      } catch (_) {}
+      if (identical(_pauseTask, pendingPause)) _pauseTask = null;
+    }
+    if (!mounted || _isSwitching) return;
+    if (_controller == null || !_controller!.value.isInitialized) {
+      await _initCamera(keepStatus: true);
+    }
+  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -457,23 +670,39 @@ class _CameraPageState extends State<CameraPage>
       // 只在真正进入后台或页面销毁时释放相机。
       // inactive 只是短暂失焦（拍照、权限弹窗、切换应用瞬间），此前在该状态
       // 释放控制器，导致保存成功后预览无法恢复，界面停在加载圈 +「已保存」。
-      _controller?.dispose();
-      _controller = null;
-      if (mounted) setState(() => _isInitialized = false);
+      _pauseTask = _handleAppPaused();
     } else if (state == AppLifecycleState.resumed) {
-      if (_controller == null || !_controller!.value.isInitialized) {
-        _initCamera(keepStatus: true);
-      }
+      _handleAppResumed();
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _cameraGen++;
     _recordTimer?.cancel();
     _recordTimer = null;
-    _controller?.dispose();
+    _previewTimer?.cancel();
+    _previewTimer = null;
+    // 页面销毁时若仍在录像，通知底层结束录制，避免遗留录像会话
+    final c = _controller;
+    _controller = null;
+    if (c != null) {
+      if (_isRecording) {
+        _isRecording = false;
+        unawaited(_disposeAfterStop(c));
+      } else {
+        _safeDispose(c);
+      }
+    }
     super.dispose();
+  }
+
+  Future<void> _disposeAfterStop(CameraController controller) async {
+    try {
+      await controller.stopVideoRecording();
+    } catch (_) {}
+    await _safeDispose(controller);
   }
 
   @override
@@ -517,7 +746,7 @@ class _CameraPageState extends State<CameraPage>
             right: 0,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              color: Colors.black.withOpacity(0.5),
+              color: Colors.black.withValues(alpha: 0.5),
               child: Row(
                 children: [
                   Expanded(
@@ -534,12 +763,18 @@ class _CameraPageState extends State<CameraPage>
                   ),
                   IconButton(
                     icon: const Icon(Icons.my_location, color: Colors.white),
-                    onPressed: _refreshLocation,
+                    onPressed: _isRecording ? null : _refreshLocation,
                     tooltip: '刷新定位',
                   ),
                   IconButton(
                     icon: const Icon(Icons.settings, color: Colors.white),
-                    onPressed: _isRecording ? null : () => _openSettings(),
+                    onPressed: (_isRecording ||
+                            _isCapturing ||
+                            _isStartingRecording ||
+                            _isStoppingRecording ||
+                            _isSwitching)
+                        ? null
+                        : () => _openSettings(),
                     tooltip: '设置',
                   ),
                 ],
@@ -591,7 +826,7 @@ class _CameraPageState extends State<CameraPage>
                       const Icon(Icons.fiber_manual_record,
                           color: Colors.red, size: 14),
                       const SizedBox(width: 6),
-                      Text(_statusText,
+                      Text('正在录制 $_recordTimeText',
                           style: const TextStyle(
                               color: Colors.white, fontSize: 13)),
                     ],
@@ -611,7 +846,9 @@ class _CameraPageState extends State<CameraPage>
                 IconButton(
                   icon: const Icon(Icons.photo_library,
                       color: Colors.white, size: 30),
-                  onPressed: _isRecording
+                  onPressed: (_isRecording ||
+                          _isStoppingRecording ||
+                          _isStartingRecording)
                       ? null
                       : () => Navigator.push(
                             context,
@@ -622,7 +859,13 @@ class _CameraPageState extends State<CameraPage>
                   tooltip: '我的作品',
                 ),
                 GestureDetector(
-                  onTap: _isCapturing || !_isInitialized ? null : _onShutterTap,
+                  onTap: (_isCapturing ||
+                          _isStartingRecording ||
+                          _isStoppingRecording ||
+                          _isSwitching ||
+                          !_isInitialized)
+                      ? null
+                      : _onShutterTap,
                   child: Container(
                     width: 72,
                     height: 72,
@@ -647,7 +890,13 @@ class _CameraPageState extends State<CameraPage>
                 IconButton(
                   icon: const Icon(Icons.flip_camera_ios,
                       color: Colors.white, size: 30),
-                  onPressed: _switchCamera,
+                  onPressed: (_isSwitching ||
+                          _isCapturing ||
+                          _isRecording ||
+                          _isStartingRecording ||
+                          _isStoppingRecording)
+                      ? null
+                      : _switchCamera,
                   tooltip: '切换摄像头',
                 ),
               ],
@@ -661,8 +910,13 @@ class _CameraPageState extends State<CameraPage>
   /// 拍照/录像模式切换标签
   Widget _modeChip(String label, bool isVideo) {
     final selected = _isVideoMode == isVideo;
+    final enabled = !_isSwitching &&
+        !_isCapturing &&
+        !_isRecording &&
+        !_isStartingRecording &&
+        !_isStoppingRecording;
     return GestureDetector(
-      onTap: () => _switchMode(isVideo),
+      onTap: enabled ? () => _switchMode(isVideo) : null,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 7),
         decoration: BoxDecoration(
@@ -760,21 +1014,37 @@ class _CameraPageState extends State<CameraPage>
   }
 
   Future<void> _openSettings() async {
-    final result = await Navigator.push(
+    if (_isRecording ||
+        _isCapturing ||
+        _isStartingRecording ||
+        _isStoppingRecording ||
+        _isSwitching) {
+      return;
+    }
+    final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(builder: (_) => const SettingsPage()),
     );
-    if (result == true) {
+    if (!mounted || result != true) return;
+    _isSwitching = true;
+    try {
       final oldResolution = _config.resolution;
       final oldVideoQuality = _config.videoQuality;
       final oldRecordAudio = _config.recordAudio;
       _config = await WatermarkConfig.load();
+      if (!mounted) return;
       setState(() {});
       // 录音开关变更：在录像模式下重新确认麦克风权限
       if (_config.recordAudio != oldRecordAudio && _isVideoMode) {
         if (_config.recordAudio) {
           final status = await Permission.microphone.request();
+          if (!mounted) return;
           _microphoneGranted = status.isGranted;
+          if (!_microphoneGranted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('未获麦克风权限，将以静音模式录像')),
+            );
+          }
         } else {
           _microphoneGranted = false;
         }
@@ -785,8 +1055,11 @@ class _CameraPageState extends State<CameraPage>
           _config.recordAudio != oldRecordAudio) {
         await _initCamera(keepStatus: true);
       }
+      if (!mounted) return;
       // 配置变更（尤其高德 Key）后立即重新定位生效
       await _refreshLocation();
+    } finally {
+      _isSwitching = false;
     }
   }
 }
@@ -800,7 +1073,9 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late WatermarkConfig _config;
+  // 先给默认值，避免首帧构建访问 late 字段触发 LateInitializationError
+  WatermarkConfig _config = WatermarkConfig();
+  bool _loaded = false;
   String _currentVersion = '';
   final _textController = TextEditingController();
   final _amapKeyController = TextEditingController();
@@ -812,16 +1087,34 @@ class _SettingsPageState extends State<SettingsPage> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _textController.dispose();
+    _amapKeyController.dispose();
+    _updateSourceController.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
-    _config = await WatermarkConfig.load();
-    _textController.text = _config.customText;
-    _amapKeyController.text = _config.amapKey;
-    _updateSourceController.text = _config.updateSource;
-    _currentVersion = await UpdateService.currentVersion();
-    setState(() {});
+    final cfg = await WatermarkConfig.load();
+    final version = await UpdateService.currentVersion();
+    if (!mounted) return;
+    final src = cfg.updateSource.trim();
+    final isPreset = src == WatermarkConfig.defaultUpdateSource ||
+        src == WatermarkConfig.githubUpdateSource;
+    setState(() {
+      _config = cfg;
+      _textController.text = cfg.customText;
+      _amapKeyController.text = cfg.amapKey;
+      // 预设源不写入自定义框，避免预设按钮初始未高亮；自定义源才回填
+      _updateSourceController.text = isPreset ? '' : src;
+      _currentVersion = version;
+      _loaded = true;
+    });
   }
 
   Future<void> _save() async {
+    if (!_loaded) return;
     _config.customText = _textController.text.trim();
     _config.amapKey = _amapKeyController.text.trim();
     final source = _updateSourceController.text.trim();
@@ -941,6 +1234,12 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_loaded) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('水印设置')),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('水印设置')),
       body: SingleChildScrollView(
@@ -1151,6 +1450,7 @@ class _SettingsPageState extends State<SettingsPage> {
             const SizedBox(height: 10),
             TextField(
               controller: _updateSourceController,
+              onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
                 labelText: '自定义更新源（可选，留空用上方预设）',
                 hintText: 'https://... 返回版本 JSON 的地址',

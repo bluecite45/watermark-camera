@@ -121,7 +121,7 @@ class LocationService {
       address: address,
       shortAddress: shortAddress,
       addressSource: source,
-      timestamp: position.timestamp ?? DateTime.now(),
+      timestamp: position.timestamp,
     );
   }
 

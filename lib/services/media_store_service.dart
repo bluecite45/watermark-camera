@@ -98,17 +98,19 @@ class MediaStoreService {
       if (!await f.exists()) return <MediaRecord>[];
       final decoded = jsonDecode(await f.readAsString());
       if (decoded is! List) return <MediaRecord>[];
-      final list = decoded
-          .whereType<Map<String, dynamic>>()
-          .map(MediaRecord.fromJson)
-          .toList();
-      list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-      // 清理文件已不存在的记录
-      final valid = <MediaRecord>[];
-      for (final r in list) {
-        if (await File(r.filePath).exists()) valid.add(r);
+      final list = <MediaRecord>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        try {
+          final record = MediaRecord.fromJson(Map<String, dynamic>.from(item));
+          // 清理文件已不存在的记录
+          if (await File(record.filePath).exists()) list.add(record);
+        } catch (_) {
+          // 跳过损坏的单条记录，避免一条坏数据导致全部作品不可见
+        }
       }
-      return valid;
+      list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return list;
     } catch (_) {
       return <MediaRecord>[];
     }
@@ -194,7 +196,8 @@ class MediaStoreService {
     );
 
     final list = await loadAll();
-    list.insert(0, record);
+    list.add(record);
+    list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     final keep = list.take(_maxRecords).toList();
     // 删除超出上限的旧文件
     for (final old in list.skip(_maxRecords)) {

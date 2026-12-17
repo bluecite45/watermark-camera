@@ -46,106 +46,106 @@ class WatermarkRenderer {
   }) async {
     // 解码原图（codec 解码失败会抛异常，由上层捕获提示）
     final codec = await ui.instantiateImageCodec(imageBytes);
-    final frame = await codec.getNextFrame();
-    final srcImage = frame.image;
-    final srcWidth = srcImage.width;
-    final srcHeight = srcImage.height;
+    ui.Image? srcImage;
+    ui.Image? resultImage;
+    try {
+      final frame = await codec.getNextFrame();
+      srcImage = frame.image;
+      final srcWidth = srcImage.width;
+      final srcHeight = srcImage.height;
 
-    if (srcWidth <= 0 || srcHeight <= 0) {
-      throw Exception('原图尺寸异常，无法加水印');
-    }
+      if (srcWidth <= 0 || srcHeight <= 0) {
+        throw Exception('原图尺寸异常，无法加水印');
+      }
 
-    // 等比限制最大边，避免超高分辨率导致 toImage 产生空白
-    final double scale = (maxDimension / (srcWidth > srcHeight ? srcWidth : srcHeight))
-        .clamp(0.0, 1.0);
-    final int outWidth = (srcWidth * scale).round();
-    final int outHeight = (srcHeight * scale).round();
+      // 等比限制最大边，避免超高分辨率导致 toImage 产生空白
+      final double scale = (maxDimension / (srcWidth > srcHeight ? srcWidth : srcHeight))
+          .clamp(0.0, 1.0);
+      final int outWidth = (srcWidth * scale).round();
+      final int outHeight = (srcHeight * scale).round();
 
-    // 创建画布并按目标尺寸绘制
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    canvas.drawImageRect(
-      srcImage,
-      Rect.fromLTWH(0, 0, srcWidth.toDouble(), srcHeight.toDouble()),
-      Rect.fromLTWH(0, 0, outWidth.toDouble(), outHeight.toDouble()),
-      Paint()..filterQuality = FilterQuality.medium,
-    );
+      // 创建画布并按目标尺寸绘制
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawImageRect(
+        srcImage,
+        Rect.fromLTWH(0, 0, srcWidth.toDouble(), srcHeight.toDouble()),
+        Rect.fromLTWH(0, 0, outWidth.toDouble(), outHeight.toDouble()),
+        Paint()..filterQuality = FilterQuality.medium,
+      );
 
-    // 水印行内容：严格按设置页开关过滤（此前开关只影响预览，
-    // 保存时无条件绘制时间/坐标/地址，导致开关对照片无效）
-    final watermarkLines = <String>[
-      if (meta.customText.isNotEmpty) meta.customText,
-      if (showTime) DateFormat('yyyy-MM-dd HH:mm:ss').format(meta.capturedAt),
-      if (showLocation) meta.location.coordText,
-      if (showAddress && meta.location.address.isNotEmpty)
-        (meta.location.shortAddress.isNotEmpty
-            ? meta.location.shortAddress
-            : meta.location.address),
-    ];
+      // 水印行内容：严格按设置页开关过滤（此前开关只影响预览，
+      // 保存时无条件绘制时间/坐标/地址，导致开关对照片无效）
+      final watermarkLines = <String>[
+        if (meta.customText.isNotEmpty) meta.customText,
+        if (showTime) DateFormat('yyyy-MM-dd HH:mm:ss').format(meta.capturedAt),
+        if (showLocation) meta.location.coordText,
+        if (showAddress && meta.location.address.isNotEmpty)
+          (meta.location.shortAddress.isNotEmpty
+              ? meta.location.shortAddress
+              : meta.location.address),
+      ];
 
-    // 横屏适配：横屏照片（宽 > 高）上将水印整体旋转 90°，
-    // 使横屏握持观看照片时水印文字正向可读。
-    final isLandscape = outWidth > outHeight;
-    final double rotation = (rotateForLandscape && isLandscape) ? -1.5707963267948966 : 0.0;
+      // 横屏适配：横屏照片（宽 > 高）上将水印整体旋转 90°，
+      // 使横屏握持观看照片时水印文字正向可读。
+      final isLandscape = outWidth > outHeight;
+      final double rotation =
+          (rotateForLandscape && isLandscape) ? -1.5707963267948966 : 0.0;
 
-    _drawWatermark(
-      canvas,
-      outWidth.toDouble(),
-      outHeight.toDouble(),
-      watermarkLines,
-      fontSize,
-      anchor,
-      offsetX,
-      offsetY,
-      rotation,
-    );
+      _drawWatermark(
+        canvas,
+        outWidth.toDouble(),
+        outHeight.toDouble(),
+        watermarkLines,
+        fontSize,
+        anchor,
+        offsetX,
+        offsetY,
+        rotation,
+      );
 
-    // 字号按缩放比例调整，保证水印在缩小后的图上比例一致
-    final picture = recorder.endRecording();
-    final resultImage = await picture.toImage(outWidth, outHeight);
+      final picture = recorder.endRecording();
+      resultImage = await picture.toImage(outWidth, outHeight);
+      picture.dispose();
 
-    // 取原始 RGBA 像素，用 image 包编码为真正的 JPEG
-    final byteData =
-        await resultImage.toByteData(format: ui.ImageByteFormat.rawRgba);
-    if (byteData == null) {
-      resultImage.dispose();
-      srcImage.dispose();
+      // 取原始 RGBA 像素，用 image 包编码为真正的 JPEG
+      final byteData =
+          await resultImage.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (byteData == null) {
+        throw const BlankFrameException();
+      }
+      // 关键修正：使用 offsetInBytes/lengthInBytes 限定视图，避免把 ByteBuffer 中
+      // 无关字节一并交给编码器造成色彩错位。
+      final rgba = byteData.buffer.asUint8List(
+        byteData.offsetInBytes,
+        byteData.lengthInBytes,
+      );
+
+      // 连拍时 picture.toImage 可能返回全白/全透明纹理；在编码前检测，
+      // 命中空白帧则抛出异常，由上层重拍，避免把白图存进图库。
+      final isBlank = _isBlankFrame(rgba);
+      if (isBlank) {
+        throw const BlankFrameException();
+      }
+
+      // 后台 isolate 完成「建图 + EXIF 写入 + JPEG 编码」，UI 线程零阻塞。
+      // 此前在主 isolate 编码，且 EXIF 服务又对整图做了一次解码+编码，
+      // 是低端机拍照后卡顿、转圈的主要原因。
+      return await compute(
+        _encodeJpegWithMeta,
+        _EncodeArgs(
+          rgba: rgba,
+          width: outWidth,
+          height: outHeight,
+          meta: meta,
+        ),
+      );
+    } finally {
+      // 无论成功、空白帧还是异常都必须释放图像资源，防止连拍内存堆积
+      resultImage?.dispose();
+      srcImage?.dispose();
       codec.dispose();
-      throw const BlankFrameException();
     }
-    // 关键修正：使用 offsetInBytes/lengthInBytes 限定视图，避免把 ByteBuffer 中
-    // 无关字节一并交给编码器造成色彩错位。
-    final rgba = byteData.buffer.asUint8List(
-      byteData.offsetInBytes,
-      byteData.lengthInBytes,
-    );
-
-    // 连拍时 picture.toImage 可能返回全白/全透明纹理；在编码前检测，
-    // 命中空白帧则抛出异常，由上层重拍，避免把白图存进图库。
-    final isBlank = _isBlankFrame(rgba);
-
-    // 释放 Dart 侧图像资源（无论是否空白都必须释放，防止连拍内存堆积）
-    resultImage.dispose();
-    srcImage.dispose();
-    codec.dispose();
-
-    if (isBlank) {
-      throw const BlankFrameException();
-    }
-
-    // 后台 isolate 完成「建图 + EXIF 写入 + JPEG 编码」，UI 线程零阻塞。
-    // 此前在主 isolate 编码，且 EXIF 服务又对整图做了一次解码+编码，
-    // 是低端机拍照后卡顿、转圈的主要原因。
-    return compute(
-      _encodeJpegWithMeta,
-      _EncodeArgs(
-        rgba: rgba,
-        bytesOffset: byteData.offsetInBytes,
-        width: outWidth,
-        height: outHeight,
-        meta: meta,
-      ),
-    );
   }
 
   /// 采样检测是否为空白帧：全透明、全白或全黑的像素占比过高即判定为空白。
@@ -180,7 +180,7 @@ class WatermarkRenderer {
 
     // 阈值 0.97：正常照片即使有大面积天空/水面也难以全样本同色；
     // 纯白/纯黑/全透明纹理几乎 100% 命中。
-    final ratio = 0.97;
+    const ratio = 0.97;
     return transparent / sampled >= ratio ||
         white / sampled >= ratio ||
         black / sampled >= ratio;
@@ -359,13 +359,11 @@ class WatermarkRenderer {
 /// 后台编码参数（跨 isolate 传递）
 class _EncodeArgs {
   final Uint8List rgba;
-  final int bytesOffset;
   final int width;
   final int height;
   final WatermarkMeta meta;
   const _EncodeArgs({
     required this.rgba,
-    required this.bytesOffset,
     required this.width,
     required this.height,
     required this.meta,
@@ -379,9 +377,11 @@ Uint8List _encodeJpegWithMeta(_EncodeArgs args) {
     width: args.width,
     height: args.height,
     bytes: args.rgba.buffer,
-    bytesOffset: args.bytesOffset,
+    // 使用视图自身的偏移：跨 isolate 后 buffer 可能被拷贝为独立数据，
+    // 沿用主 isolate 的偏移量会导致像素错位或越界。
+    bytesOffset: args.rgba.offsetInBytes,
     order: img.ChannelOrder.rgba,
   );
   ExifService.writeMetaToImage(outImage, args.meta);
-  return Uint8List.fromList(img.encodeJpg(outImage, quality: 90));
+  return img.encodeJpg(outImage, quality: 90);
 }

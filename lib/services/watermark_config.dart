@@ -96,6 +96,10 @@ class WatermarkConfig {
   /// 从本地读取配置
   static Future<WatermarkConfig> load() async {
     final prefs = await SharedPreferences.getInstance();
+    final rawAnchor = prefs.getInt(_keyAnchor) ?? WatermarkAnchor.bottomLeft.index;
+    final anchorIndex = (rawAnchor >= 0 && rawAnchor < WatermarkAnchor.values.length)
+        ? rawAnchor
+        : WatermarkAnchor.bottomLeft.index;
     return WatermarkConfig(
       customText: prefs.getString(_keyCustomText) ?? '金纳船务',
       showTime: prefs.getBool(_keyShowTime) ?? true,
@@ -105,8 +109,7 @@ class WatermarkConfig {
       resolution: prefs.getString(_keyResolution) ?? 'medium',
       videoQuality: prefs.getString(_keyVideoQuality) ?? 'medium',
       recordAudio: prefs.getBool(_keyRecordAudio) ?? false,
-      anchor: WatermarkAnchor.values[prefs.getInt(_keyAnchor) ??
-          WatermarkAnchor.bottomLeft.index],
+      anchor: WatermarkAnchor.values[anchorIndex],
       offsetX: prefs.getDouble(_keyOffsetX) ?? 0.0,
       offsetY: prefs.getDouble(_keyOffsetY) ?? 0.0,
       amapKey: prefs.getString(_keyAmapKey) ?? '',
